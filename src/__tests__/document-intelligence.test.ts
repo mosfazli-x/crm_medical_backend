@@ -9,6 +9,7 @@ import {
   parseJsonObject,
 } from '../modules/document-intelligence/document-intelligence.schema'
 import {
+  inferCategory,
   mapMedicalDocumentAiResponse,
   parseReferenceRange,
   parseReportedFlag,
@@ -189,10 +190,55 @@ describe('medical document ai provider mapping', () => {
       referenceHigh: '200',
       abnormalFlag: false,
     })
+    // Generic legal disclaimers are returned in the API's `limitations` field
+    // and must not be mixed into extraction warnings, which the UI shows as
+    // issues that need human verification.
     expect(normalized.warnings).toEqual([
       '3 low-confidence OCR words in image; verify numeric fields',
-      'All extracted values must be checked against the original document.',
     ])
+  })
+
+  it('maps partial analyses and reports the page count', async () => {
+    const payload = {
+      status: 'partial' as const,
+      document_type: 'laboratory_report',
+      summary: 'Page one only.',
+      raw_text: '[image:1]\nTSH 4.8',
+      laboratory_results: [
+        { test_name: 'TSH', result: '4.8', unit: 'mIU/L', source_ref: 'image:1' },
+      ],
+      processing: {
+        pages_analyzed: 2,
+        chunks_total: 3,
+        chunks_analyzed: 1,
+        warnings: [],
+      },
+    }
+
+    const mapped = mapMedicalDocumentAiResponse(payload)
+    const normalized = normalizeExtractedDocument(mapped)
+
+    expect(normalized.rawText).toBe('[image:1]\nTSH 4.8')
+    expect(normalized.warnings).toContain(
+      'The document was only partially analyzed; some values may be missing',
+    )
+  })
+
+  it('parses Persian reference ranges and flags', () => {
+    expect(parseReferenceRange('کمتر از ۲۰۰')).toEqual({ low: null, high: '200' })
+    expect(parseReferenceRange('۴ تا ۱۰')).toEqual({ low: '4', high: '10' })
+    expect(parseReferenceRange('بیشتر از ۱٫۲')).toEqual({ low: '1.2', high: null })
+    expect(parseReportedFlag('بالا')).toBe(true)
+    expect(parseReportedFlag('پایین')).toBe(true)
+    expect(parseReportedFlag('طبیعی')).toBe(false)
+    expect(parseReportedFlag('منفی')).toBe(false)
+  })
+
+  it('categorizes Persian test names', () => {
+    expect(inferCategory('هموگلوبین')).toBe('hematology')
+    expect(inferCategory('قند خون ناشتا')).toBe('biochemistry')
+    expect(inferCategory('کشت ادرار')).toBe('microbiology')
+    expect(inferCategory('تیروئید')).toBe('hormone')
   })
 
   it('warns when a document has no laboratory results', () => {

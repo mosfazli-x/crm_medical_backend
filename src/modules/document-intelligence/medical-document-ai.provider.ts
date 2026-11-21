@@ -1,3 +1,5 @@
+import { Agent, FormData as UndiciFormData, fetch as undiciFetch } from 'undici'
+
 import { env } from '../../config/env'
 import { AppError } from '../../shared/errors'
 import {
@@ -45,20 +47,24 @@ interface MedicalDocumentAiProcessing {
   file_type?: string
   file_size_bytes?: number
   source_units?: number
+  pages_analyzed?: number
   extraction_methods?: string[]
   ocr_used?: boolean
   extracted_characters?: number
   average_ocr_confidence?: number | null
   low_confidence_ocr_words?: number
+  chunks_total?: number
   chunks_analyzed?: number
+  partial?: boolean
   model?: string
+  prompt_version?: string
   processing_time_ms?: number
   warnings?: string[]
 }
 
 export interface MedicalDocumentAiResponse {
   schema_version?: string
-  status?: string
+  status?: 'completed' | 'partial' | string
   document_type?: string
   language?: string
   patient?: {
@@ -68,6 +74,7 @@ export interface MedicalDocumentAiResponse {
     sex_as_documented?: string | null
   }
   summary?: string
+  raw_text?: string
   medical_history?: MedicalDocumentAiMention[]
   medications?: MedicalDocumentAiMedication[]
   laboratory_results?: MedicalDocumentAiLabResult[]
@@ -94,15 +101,31 @@ export interface MedicalDocumentAiResponse {
 
 const CATEGORY_KEYWORDS: Array<[RegExp, LabCategory]> = [
   [
-    /\b(wbc|rbc|hemoglobin|haemoglobin|hgb|hct|hematocrit|platelet|plt|mcv|mch|mchc|rdw|neutrophil|lymphocyte|monocyte|eosinophil|basophil|esr|inr|pt|aptt)\b/i,
+    /\b(culture|gram stain|sensitivity|hiv|hbsag|hcv|hbv|hiv ab)\b|کشت|آنتی ?بیوگرام|هپاتیت|اچ آی وی/i,
+    'microbiology',
+  ],
+  [
+    /\b(urine|urinalysis|urobilinogen|nitrite|leukocyte esterase|specific gravity)\b|ادرار|ادراری/i,
+    'urinalysis',
+  ],
+  [
+    /\b(wbc|rbc|hemoglobin|haemoglobin|hgb|hct|hematocrit|platelet|plt|mcv|mch|mchc|rdw|neutrophil|lymphocyte|monocyte|eosinophil|basophil|esr|inr|pt|aptt)\b|هموگلوبین|گلبول|پلاکت|هماتوکریت|نوتروفیل|لنفوسیت|ائوزینوفیل|اسید اوریک/i,
     'hematology',
   ],
-  [/\b(tsh|t3|t4|ft3|ft4|fsh|lh|prolactin|testosterone|estrogen|estradiol|progesterone|cortisol|acth)\b/i, 'hormone'],
-  [/\b(psa|cea|afp|ca[\s-]?125|ca[\s-]?19[\s-]?9|ca[\s-]?15[\s-]?3|her2)\b/i, 'tumor_marker'],
-  [/\b(urine|urinalysis|specific gravity|nitrite|leukocyte esterase)\b/i, 'urinalysis'],
-  [/\b(culture|gram stain|sensitivity|hiv|hbsag|hcv)\b/i, 'microbiology'],
   [
-    /\b(glucose|fasting|fbs|cholesterol|hdl|ldl|triglyceride|creatinine|urea|bun|alt|ast|alp|bilirubin|albumin|protein|sodium|potassium|calcium|magnesium|phosphorus|uric acid|hba1c|crp)\b/i,
+    /\b(tsh|t3|t4|ft3|ft4|fsh|lh|prolactin|testosterone|estrogen|estradiol|progesterone|cortisol|acth|amh)\b|تیروئید|هورمون|پرولاکتین|تستوسترون|استرادیول|پروژسترون|کورتیزول|آمنیوسنتز/i,
+    'hormone',
+  ],
+  [
+    /\b(psa|cea|afp|ca[\s-]?125|ca[\s-]?19[\s-]?9|ca[\s-]?15[\s-]?3|her2)\b|تومور ?مارکر|نشانگر تومور|آنکولوژی/i,
+    'tumor_marker',
+  ],
+  [/\b(pcr|molecular|cytogenetic|fish)\b|مولکولی|پی سی آر/i, 'molecular'],
+  [/\b(genetic|gene|karyotype|karyotyping|brca)\b|ژنتیک|کاریوتایپ/i, 'genetics'],
+  [/\b(cytology|pap smear|pap test)\b|سیتولوژی|پاپ ?اسمیر/i, 'cytology'],
+  [/\b(pathology|biopsy|histology)\b|پاتولوژی|بیوپسی|بافت ?شناسی/i, 'pathology'],
+  [
+    /\b(glucose|fasting|fbs|cholesterol|hdl|ldl|triglyceride|creatinine|urea|bun|alt|ast|alp|bilirubin|albumin|protein|sodium|potassium|calcium|magnesium|phosphorus|uric acid|hba1c|crp|ldh|ck|troponin)\b|قند|کلسترول|تری ?گلیسیرید|کراتینین|اوره|بیلی ?روبین|آنزیم|آلبومین|پروتئین|سدیم|پتاسیم|کلسیم|منیزیم|فسفر|گلوکز|هموگلوبین ای وان سی/i,
     'biochemistry',
   ],
 ]
@@ -137,19 +160,28 @@ function mapLanguage(value: string | null | undefined): string | null {
   const normalized = normalizeWhitespace(value)?.toLowerCase()
   if (!normalized || normalized === 'unknown') return null
   if (normalized.startsWith('en')) return 'en'
-  if (normalized.startsWith('fa') || normalized.includes('persian') || normalized.includes('farsi')) {
+  if (
+    normalized.startsWith('fa') ||
+    normalized.includes('persian') ||
+    normalized.includes('farsi') ||
+    normalized.includes('فارسی')
+  ) {
     return 'fa'
   }
   return normalized
 }
 
-function inferCategory(name: string): LabCategory {
+export function inferCategory(name: string): LabCategory {
   for (const [pattern, category] of CATEGORY_KEYWORDS) {
     if (pattern.test(name)) return category
   }
   return 'other'
 }
 
+/**
+ * Parse a printed reference range into numeric bounds.
+ * Supports "4.0 - 10.0", "0.4-4.0", "< 200", "> 1.2", "کمتر از ۲۰۰", "تا ۵".
+ */
 export function parseReferenceRange(range: string | null | undefined): {
   low: string | null
   high: string | null
@@ -157,12 +189,17 @@ export function parseReferenceRange(range: string | null | undefined): {
   const normalized = normalizeWhitespace(range ? normalizeDigits(range) : null)
   if (!normalized) return { low: null, high: null }
 
-  const text = normalized.replace(/[–—−]/g, '-')
+  const text = normalized
+    .replace(/[–—−]/g, '-')
+    .replace(/[٠-٩]/g, (char) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(char)))
+    .replace(/کمتر از|کم ?تر از|تا|لغایت/gi, (match) =>
+      match.includes('کمتر') || match.includes('کم تر') ? '<' : '-',
+    )
 
-  const upperOnly = text.match(/^\s*(?:<|≤|<=)\s*([+-]?\d+(?:[.,]\d+)?)/)
+  const upperOnly = text.match(/^\s*(?:<|≤|<=|upto)\s*([+-]?\d+(?:[.,]\d+)?)/i)
   if (upperOnly) return { low: null, high: upperOnly[1].replace(',', '.') }
 
-  const lowerOnly = text.match(/^\s*(?:>|≥|>=)\s*([+-]?\d+(?:[.,]\d+)?)/)
+  const lowerOnly = text.match(/^\s*(?:>|≥|>=|بیشتر از|بالاتر از)\s*([+-]?\d+(?:[.,]\d+)?)/i)
   if (lowerOnly) return { low: lowerOnly[1].replace(',', '.'), high: null }
 
   const numbers = [...text.matchAll(/\d+(?:[.,]\d+)?/g)].map((match) =>
@@ -177,14 +214,30 @@ export function parseReportedFlag(flag: string | null | undefined): boolean | nu
   const normalized = normalizeWhitespace(flag)?.toLowerCase()
   if (!normalized) return null
 
-  if (['high', 'h', 'above', '↑', 'abnormal', 'positive'].includes(normalized)) return true
-  if (['low', 'l', 'below', '↓'].includes(normalized)) return true
-  if (['normal', 'n', 'within range', 'negative'].includes(normalized)) return false
+  if (
+    [
+      'high', 'h', 'above', '↑', 'abnormal', 'positive', '*', 'h+', 'hh',
+      'بالا', 'زیاد', 'مثبت', 'غیرطبیعی',
+    ].includes(normalized)
+  ) {
+    return true
+  }
+  if (
+    ['low', 'l', 'below', '↓', 'l-', 'پایین', 'کم'].includes(normalized)
+  ) {
+    return true
+  }
+  if (
+    ['normal', 'n', 'within range', 'negative', 'طبیعی', 'نرمال', 'در محدوده', 'منفی'].includes(normalized)
+  ) {
+    return false
+  }
   return null
 }
 
 function parsePage(sourceRef: string | null | undefined): number | null {
-  const match = sourceRef?.match(/(\d+)\s*$/)
+  if (!sourceRef) return null
+  const match = sourceRef.match(/^(?:page|image|sheet|part):\s*(\d+)/i)
   if (!match) return null
   const page = Number(match[1])
   return Number.isFinite(page) && page > 0 ? page : null
@@ -256,7 +309,9 @@ export function mapMedicalDocumentAiResponse(payload: MedicalDocumentAiResponse)
   const warnings = uniqueStrings([
     ...(payload.processing?.warnings ?? []),
     ...(payload.uncertainties ?? []).map((uncertainty) => uncertainty.issue),
-    ...(payload.limitations ?? []),
+    payload.status === 'partial'
+      ? 'The document was only partially analyzed; some values may be missing'
+      : null,
   ])
 
   if (tests.length === 0) {
@@ -266,7 +321,7 @@ export function mapMedicalDocumentAiResponse(payload: MedicalDocumentAiResponse)
   return {
     documentType: mapDocumentType(payload.document_type),
     language: mapLanguage(payload.language),
-    rawText: payload.summary ?? '',
+    rawText: payload.raw_text?.trim() || payload.summary || '',
     patient: payload.patient
       ? {
           fullName: payload.patient.patient_name ?? null,
@@ -291,8 +346,32 @@ export function mapMedicalDocumentAiResponse(payload: MedicalDocumentAiResponse)
 
 function getErrorMessage(payload: unknown): string | null {
   if (!payload || typeof payload !== 'object') return null
-  const error = (payload as { error?: { message?: unknown } }).error
+  const error = (payload as { error?: { message?: unknown; request_id?: unknown } }).error
   return typeof error?.message === 'string' ? error.message : null
+}
+
+function getRequestId(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null
+  const error = (payload as { error?: { request_id?: unknown } }).error
+  return typeof error?.request_id === 'string' ? error.request_id : null
+}
+
+// CPU-bound analyses can run for many minutes. Node's built-in fetch (undici)
+// defaults to a 5 minute headers/body timeout, which used to abort long
+// document requests while the service kept working on them. Use a dispatcher
+// with the same generous budget as the request abort signal.
+let documentAiDispatcher: Agent | null = null
+
+function getDocumentAiDispatcher(): Agent {
+  if (!documentAiDispatcher) {
+    const timeout = env.DOCUMENT_AI_REQUEST_TIMEOUT_MS
+    documentAiDispatcher = new Agent({
+      connectTimeout: 10_000,
+      headersTimeout: timeout,
+      bodyTimeout: timeout,
+    })
+  }
+  return documentAiDispatcher
 }
 
 export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
@@ -306,26 +385,35 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
     }
 
     const endpoint = `${env.MEDICAL_DOCUMENT_AI_URL.replace(/\/+$/, '')}/v1/documents/analyze`
-    const form = new FormData()
+    const form = new UndiciFormData()
     form.append(
       'file',
       new Blob([Uint8Array.from(input.buffer)], { type: input.mimeType }),
       input.fileName,
     )
 
-    let response: Response
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      'X-API-Key': env.MEDICAL_DOCUMENT_AI_API_KEY,
+    }
+    if (input.requestId) {
+      headers['X-Request-ID'] = input.requestId
+    }
+    if (input.bypassCache) {
+      headers['X-Bypass-Cache'] = '1'
+    }
+
+    let response: Awaited<ReturnType<typeof undiciFetch>>
     try {
-      response = await fetch(endpoint, {
+      response = await undiciFetch(endpoint, {
         method: 'POST',
-        headers: {
-          Accept: 'application/json',
-          'X-API-Key': env.MEDICAL_DOCUMENT_AI_API_KEY,
-        },
+        headers,
         body: form,
         signal: AbortSignal.timeout(env.DOCUMENT_AI_REQUEST_TIMEOUT_MS),
+        dispatcher: getDocumentAiDispatcher(),
       })
     } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError') {
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
         throw new AppError('Document AI service timed out', 504)
       }
       throw new AppError('Failed to reach the Document AI service', 502)
@@ -341,20 +429,28 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
 
     if (!response.ok) {
       const serviceMessage = getErrorMessage(payload)
+      const requestId = getRequestId(payload)
+      const suffix = requestId ? ` (request ${requestId})` : ''
       if (response.status === 429) {
-        throw new AppError(serviceMessage ?? 'Document AI service is busy; retry later', 503)
+        throw new AppError(
+          (serviceMessage ?? 'Document AI service is busy; retry later') + suffix,
+          429,
+        )
       }
       if (response.status === 401 || response.status === 403) {
         throw new AppError('Document AI service authentication failed', 502)
       }
-      throw new AppError(serviceMessage ?? `Document AI service error (${response.status})`, 502)
+      if (response.status === 413 || response.status === 415 || response.status === 422) {
+        throw new AppError(serviceMessage ?? `Document rejected by the AI service${suffix}`, 422)
+      }
+      throw new AppError(serviceMessage ?? `Document AI service error (${response.status})${suffix}`, 502)
     }
 
     if (!payload || typeof payload !== 'object') {
       throw new AppError('Invalid response from the Document AI service', 502)
     }
 
-    if (payload.status && payload.status !== 'completed') {
+    if (payload.status && payload.status !== 'completed' && payload.status !== 'partial') {
       throw new AppError('Document AI service did not complete the analysis', 502)
     }
 
@@ -369,8 +465,11 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
 
     return {
       data,
-      rawText: data.rawText ?? '',
+      rawText: payload.raw_text?.trim() || data.rawText || '',
       model: payload.processing?.model || env.DOCUMENT_AI_MODEL || 'medgemma-1.5-4b',
+      pages: payload.processing?.pages_analyzed ?? null,
+      partial: payload.status === 'partial',
+      promptVersion: payload.processing?.prompt_version || env.DOCUMENT_AI_PROMPT_VERSION,
     }
   }
 }

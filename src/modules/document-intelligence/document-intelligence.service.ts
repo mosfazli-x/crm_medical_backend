@@ -26,6 +26,7 @@ const SUPPORTED_MIME_TYPES = new Set([
   'image/webp',
   'image/gif',
   'image/bmp',
+  'image/tiff',
   'application/pdf',
 ])
 
@@ -36,6 +37,8 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.bmp': 'image/bmp',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
   '.pdf': 'application/pdf',
 }
 
@@ -221,6 +224,20 @@ export class DocumentExtractionService {
 
     const parsed = ExtractedDocumentSchema.parse(source)
     const normalized = normalizeExtractedDocument(parsed)
+
+    // The model analyzes pages independently, so the same row can be returned
+    // twice (e.g. a repeated header row). Never insert duplicates into lab results.
+    const seenTests = new Set<string>()
+    normalized.tests = normalized.tests.filter((test) => {
+      const key = [
+        test.name.trim().toLowerCase(),
+        (test.value ?? '').trim(),
+        (test.unit ?? '').trim().toLowerCase(),
+      ].join('|')
+      if (seenTests.has(key)) return false
+      seenTests.add(key)
+      return true
+    })
 
     if (normalized.tests.length === 0) {
       throw new AppError('No lab tests were found in this document', 400)
@@ -438,6 +455,8 @@ export class DocumentExtractionService {
         buffer,
         mimeType,
         fileName: attachment.fileName,
+        requestId: `doc-${job.id}`,
+        bypassCache: job.attempts > 1,
       })
 
       await this.db
@@ -451,10 +470,8 @@ export class DocumentExtractionService {
             ? String(result.data.confidence)
             : null,
           model: result.model,
-          promptVersion: env.DOCUMENT_AI_PROMPT_VERSION,
-          pageCount: result.data.tests.length > 0
-            ? Math.max(...result.data.tests.map((test) => test.page ?? 1))
-            : null,
+          promptVersion: result.promptVersion || env.DOCUMENT_AI_PROMPT_VERSION,
+          pageCount: result.pages ?? this.inferPageCount(result.data),
           error: null,
           processedAt: new Date(),
           updatedAt: new Date(),
@@ -509,16 +526,54 @@ export class DocumentExtractionService {
     error: unknown,
   ): Promise<void> {
     const message = error instanceof Error ? error.message : 'Unknown extraction error'
+    const statusCode = error instanceof AppError ? error.statusCode : null
     const attempts = job.attempts
     const maxAttempts = env.DOCUMENT_AI_MAX_ATTEMPTS
-    const exhausted = attempts >= maxAttempts
+
+    // 429/503 mean another document is using the model: retry soon without
+    // consuming an attempt, otherwise a busy queue would permanently fail jobs.
+    const busy = statusCode === 429 || statusCode === 503
+    // Client errors (bad file, too large, unreadable) will not improve on retry.
+    const permanent =
+      statusCode === 400 || statusCode === 413 || statusCode === 415 || statusCode === 422
+    const exhausted = permanent || attempts >= maxAttempts
+
+    if (busy) {
+      const restored = Math.max(0, attempts - 1)
+      const delayMs = env.DOCUMENT_AI_BUSY_RETRY_MS
+      await this.db
+        .update(documentExtractions)
+        .set({
+          status: 'pending',
+          error: message,
+          attempts: restored,
+          updatedAt: new Date(),
+        })
+        .where(eq(documentExtractions.attachmentId, job.attachmentId))
+
+      await this.db
+        .update(documentProcessingJobs)
+        .set({
+          status: 'queued',
+          lockedAt: null,
+          lastError: message,
+          attempts: restored,
+          nextAttemptAt: new Date(Date.now() + delayMs),
+        })
+        .where(eq(documentProcessingJobs.id, job.id))
+
+      console.warn(
+        `Document extraction job ${job.id} deferred for ${delayMs}ms: service busy`,
+      )
+      return
+    }
 
     await this.db
       .update(documentExtractions)
       .set({
         status: exhausted ? 'failed' : 'pending',
         error: message,
-        attempts,
+        attempts: permanent ? maxAttempts : attempts,
         updatedAt: new Date(),
       })
       .where(eq(documentExtractions.attachmentId, job.attachmentId))
@@ -528,13 +583,16 @@ export class DocumentExtractionService {
         .update(documentProcessingJobs)
         .set({ status: 'failed', lockedAt: null, lastError: message })
         .where(eq(documentProcessingJobs.id, job.id))
+      console.warn(
+        `Document extraction job ${job.id} failed permanently (status=${statusCode ?? 'n/a'}): ${message}`,
+      )
       return
     }
 
-    const busy = error instanceof AppError && error.statusCode === 503
-    const delayMs = busy
-      ? 5 * 60_000
-      : Math.min(60_000, 1_000 * 2 ** Math.max(0, attempts - 1))
+    const delayMs = Math.min(
+      env.DOCUMENT_AI_RETRY_MAX_DELAY_MS,
+      10_000 * 2 ** Math.max(0, attempts - 1),
+    )
     await this.db
       .update(documentProcessingJobs)
       .set({
@@ -544,6 +602,17 @@ export class DocumentExtractionService {
         nextAttemptAt: new Date(Date.now() + delayMs),
       })
       .where(eq(documentProcessingJobs.id, job.id))
+
+    console.warn(
+      `Document extraction job ${job.id} will retry in ${delayMs}ms (attempt ${attempts}/${maxAttempts}): ${message}`,
+    )
+  }
+
+  private inferPageCount(data: ExtractedDocument): number | null {
+    const pages = data.tests
+      .map((test) => test.page)
+      .filter((page): page is number => typeof page === 'number' && page > 0)
+    return pages.length > 0 ? Math.max(...pages) : null
   }
 
   private async findExtraction(
