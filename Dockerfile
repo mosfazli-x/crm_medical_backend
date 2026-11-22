@@ -1,4 +1,4 @@
-FROM node:20-alpine
+FROM node:22-alpine
 
 WORKDIR /app
 
@@ -17,6 +17,6 @@ RUN npm run build
 
 RUN npm prune --production
 
-EXPOSE 3101
+EXPOSE 2004
 
 CMD ["node", "dist/server.js"]
