@@ -1,8 +1,16 @@
 import type { DB } from '../../db/client'
 import { users, patients } from '../../db/schema'
 import { eq, and, notInArray, desc, inArray } from 'drizzle-orm'
-import { NotFoundError, ConflictError } from '../../shared/errors'
-import type { ApprovePatientDto, UpdateNotificationPrefsDto } from './users.schema'
+import { NotFoundError, ConflictError, ValidationError } from '../../shared/errors'
+import { PERMISSION_GROUPS, ROLE_PERMISSIONS, resolvePermissions } from '../../shared/permissions'
+import type {
+  ApprovePatientDto,
+  CreateStaffUserDto,
+  UpdateNotificationPrefsDto,
+  UpdateUserPermissionsDto,
+} from './users.schema'
+import { toPermissionOverrides } from './users.schema'
+import bcrypt from 'bcrypt'
 
 export class UserService {
   constructor(private db: DB) {}
@@ -19,6 +27,7 @@ export class UserService {
         patientId: users.patientId,
         smsEnabled: users.smsEnabled,
         telegramEnabled: users.telegramEnabled,
+        permissionOverrides: users.permissionOverrides,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -37,6 +46,7 @@ export class UserService {
         patientId: users.patientId,
         smsEnabled: users.smsEnabled,
         telegramEnabled: users.telegramEnabled,
+        permissionOverrides: users.permissionOverrides,
         createdAt: users.createdAt,
       })
       .from(users)
@@ -44,6 +54,84 @@ export class UserService {
 
     if (!user) throw new NotFoundError('User')
     return user
+  }
+
+  async createStaffUser(dto: CreateStaffUserDto) {
+    const [existing] = await this.db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.phone, dto.phone))
+      .limit(1)
+    if (existing) throw new ConflictError('This phone number is already registered')
+
+    const passwordHash = await bcrypt.hash(dto.password, 12)
+
+    const [created] = await this.db
+      .insert(users)
+      .values({
+        phone: dto.phone,
+        fullName: dto.fullName,
+        passwordHash,
+        role: dto.role,
+        organizationName: dto.organizationName ?? null,
+        phoneConfirmed: true,
+        status: 'approved',
+        requiresPasswordChange: true,
+      })
+      .returning({
+        id: users.id,
+        phone: users.phone,
+        fullName: users.fullName,
+        role: users.role,
+        status: users.status,
+        organizationName: users.organizationName,
+        permissionOverrides: users.permissionOverrides,
+        createdAt: users.createdAt,
+      })
+
+    return created
+  }
+
+  async updatePermissions(id: string, dto: UpdateUserPermissionsDto) {
+    const [target] = await this.db
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(eq(users.id, id))
+      .limit(1)
+
+    if (!target) throw new NotFoundError('User')
+    if (target.role === 'admin_doctor') {
+      throw new ValidationError('The clinic manager always has full access')
+    }
+
+    const overrides = toPermissionOverrides(dto.overrides)
+    const [updated] = await this.db
+      .update(users)
+      .set({ permissionOverrides: overrides, updatedAt: new Date() })
+      .where(eq(users.id, id))
+      .returning({
+        id: users.id,
+        phone: users.phone,
+        fullName: users.fullName,
+        role: users.role,
+        status: users.status,
+        organizationName: users.organizationName,
+        permissionOverrides: users.permissionOverrides,
+        createdAt: users.createdAt,
+      })
+
+    return {
+      ...updated,
+      permissions: resolvePermissions(updated.role, updated.permissionOverrides),
+    }
+  }
+
+  permissionCatalog() {
+    return {
+      groups: PERMISSION_GROUPS,
+      roles: ROLE_PERMISSIONS,
+      permissions: PERMISSION_GROUPS.flatMap((group) => group.permissions),
+    }
   }
 
   async approve(id: string) {

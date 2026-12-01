@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify'
 import { ReproductiveController } from './reproductive.controller'
 import { ReproductiveService } from './reproductive.service'
-import { requireRole } from '../../shared/middleware'
+import { requirePermission } from '../../shared/middleware'
 
 export async function reproductiveRoutes(fastify: FastifyInstance) {
   const service = new ReproductiveService(fastify.db)
@@ -9,43 +9,43 @@ export async function reproductiveRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { patientId: string } }>(
     '/:patientId',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.getBundle.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/menstrual-history',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.updateMenstrualHistory.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/sexual-history',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.updateSexualHistory.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/surgeries',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.syncSurgeries.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/contraceptives',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.syncContraceptives.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/family-history',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.syncFamilyHistory.bind(controller)
   )
 
   fastify.put<{ Params: { patientId: string } }>(
     '/:patientId/reproductive-summary',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     controller.updateReproductiveSummary.bind(controller)
   )
 }

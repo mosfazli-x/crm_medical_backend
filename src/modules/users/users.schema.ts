@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { isPermission, type PermissionOverrides } from '../../shared/permissions'
 
 export const ApprovePatientSchema = z.object({
   firstName: z.string().min(2, 'First name must be at least 2 characters'),
@@ -21,3 +22,44 @@ export const UpdateNotificationPrefsSchema = z.object({
 })
 
 export type UpdateNotificationPrefsDto = z.infer<typeof UpdateNotificationPrefsSchema>
+
+export const CreateStaffUserSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(200),
+  phone: z.string().regex(/^09\d{9}$/, 'Phone must be a valid Iranian mobile number'),
+  password: z.string().min(8, 'Password must be at least 8 characters').max(128),
+  role: z.enum(['doctor', 'lab', 'pharmacy', 'receptionist']),
+  organizationName: z.string().trim().min(1).max(200).optional(),
+}).refine(
+  (data) => !['lab', 'pharmacy'].includes(data.role) || !!data.organizationName,
+  { message: 'Organization name is required for laboratory and pharmacy users', path: ['organizationName'] },
+).refine(
+  (data) => ['lab', 'pharmacy'].includes(data.role) || !data.organizationName,
+  { message: 'Organization name is only valid for laboratory and pharmacy users', path: ['organizationName'] },
+)
+
+export type CreateStaffUserDto = z.infer<typeof CreateStaffUserSchema>
+
+export const UpdateUserPermissionsSchema = z.object({
+  overrides: z.record(z.string(), z.boolean()),
+}).superRefine((data, ctx) => {
+  for (const key of Object.keys(data.overrides)) {
+    if (!isPermission(key)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: `Unknown permission: ${key}`,
+        path: ['overrides', key],
+      })
+    }
+  }
+})
+
+export type UpdateUserPermissionsDto = z.infer<typeof UpdateUserPermissionsSchema>
+
+/** Normalises a validated override map to the typed permission shape. */
+export function toPermissionOverrides(input: Record<string, boolean>): PermissionOverrides {
+  const overrides: PermissionOverrides = {}
+  for (const [key, value] of Object.entries(input)) {
+    if (isPermission(key)) overrides[key] = value
+  }
+  return overrides
+}

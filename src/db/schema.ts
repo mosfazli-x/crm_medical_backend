@@ -236,12 +236,14 @@ export const users = pgTable('users', {
     smsEnabled: boolean('sms_enabled').default(true).notNull(),
     telegramEnabled: boolean('telegram_enabled').default(true).notNull(),
     showActiveBookings: boolean('show_active_bookings').default(true).notNull(),
+    /** Clinic-manager overrides on top of the role preset: { permission: allowed }. */
+    permissionOverrides: jsonb('permission_overrides').$type<Record<string, boolean>>().default(sql`'{}'::jsonb`).notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (table) => {
     return {
         chkStatus: check('chk_status', sql`${table.status} IN ('pending', 'approved', 'rejected')`),
-        chkRoleValues: check('chk_role_values', sql`${table.role} IN ('admin_doctor', 'doctor', 'lab', 'pharmacy', 'patient', 'clinic_staff')`),
+        chkRoleValues: check('chk_role_values', sql`${table.role} IN ('admin_doctor', 'doctor', 'lab', 'pharmacy', 'patient', 'clinic_staff', 'receptionist')`),
         chkPatientRole: check('chk_patient_role', sql`(
         (${table.role} = 'patient' AND (${table.patientId} IS NOT NULL OR ${table.fullName} IS NOT NULL)) OR
         (${table.role} != 'patient' AND ${table.patientId} IS NULL)

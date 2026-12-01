@@ -126,6 +126,12 @@ export class PatientController {
     return reply.status(200).send({ success: true, data })
   }
 
+  async findBasic(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const { id } = request.params
+    const data = await this.patientService.findByIdBasic(id)
+    return reply.status(200).send({ success: true, data })
+  }
+
   async update(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
     const { id: patientId } = request.params
 

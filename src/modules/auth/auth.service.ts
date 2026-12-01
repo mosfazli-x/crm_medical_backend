@@ -4,7 +4,7 @@ import { and, eq, gt, isNull, sql, ne } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
 import { ConflictError, UnauthorizedError, ForbiddenError, NotFoundError, TooManyRequestsError, ValidationError } from '../../shared/errors'
 
-const BLOCKED_SELF_REGISTRATION_ROLES = ['clinic_staff']
+const BLOCKED_SELF_REGISTRATION_ROLES = ['clinic_staff', 'receptionist']
 
 import { smsService, notificationService } from '../../shared/services'
 import type { LoginDto, RegisterDto, ForgotPasswordDto, ResetPasswordDto, UpdateProfileDto, ChangePasswordDto } from './auth.schema'
@@ -31,6 +31,7 @@ export class AuthService {
         status: users.status,
         phoneConfirmed: users.phoneConfirmed,
         showActiveBookings: users.showActiveBookings,
+        permissionOverrides: users.permissionOverrides,
       })
       .from(users)
       .where(eq(users.phone, dto.phone))
@@ -60,6 +61,7 @@ export class AuthService {
       patientId: user.patientId,
       requiresPasswordChange: user.requiresPasswordChange,
       showActiveBookings: user.showActiveBookings,
+      permissionOverrides: user.permissionOverrides,
     }
   }
 
@@ -99,6 +101,7 @@ export class AuthService {
         lab: 'آزمایشگاه',
         pharmacy: 'داروخانه',
         patient: 'بیمار',
+        receptionist: 'پذیرش',
       }
 
       const message = `سلام ${dto.fullName} عزیز، ثبت‌نام شما در کلینیک تخصصی دکتر حسینی با نقش ${roleNames[dto.role] || dto.role} با موفقیت انجام شد.`
@@ -138,6 +141,7 @@ export class AuthService {
         smsEnabled: users.smsEnabled,
         telegramEnabled: users.telegramEnabled,
         showActiveBookings: users.showActiveBookings,
+        permissionOverrides: users.permissionOverrides,
         createdAt: users.createdAt,
         updatedAt: users.updatedAt,
       })

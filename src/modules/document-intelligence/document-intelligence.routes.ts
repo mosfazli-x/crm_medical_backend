@@ -1,5 +1,5 @@
 import type { FastifyInstance } from 'fastify'
-import { requireRole } from '../../shared/middleware'
+import { requirePermission } from '../../shared/middleware'
 import { DocumentExtractionService } from './document-intelligence.service'
 import { DocumentIntelligenceController } from './document-intelligence.controller'
 
@@ -14,25 +14,25 @@ export async function documentIntelligenceRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: AttachmentParams }>(
     '/:patientId/attachments/:attachmentId/extraction',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.view') },
     (request, reply) => controller.get(request, reply),
   )
 
   fastify.patch<{ Params: AttachmentParams; Body: { structuredData?: unknown } }>(
     '/:patientId/attachments/:attachmentId/extraction',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.manage') },
     (request, reply) => controller.update(request, reply),
   )
 
   fastify.post<{ Params: AttachmentParams; Body: { structuredData?: unknown } }>(
     '/:patientId/attachments/:attachmentId/extraction/confirm',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.manage') },
     (request, reply) => controller.confirm(request, reply),
   )
 
   fastify.post<{ Params: AttachmentParams }>(
     '/:patientId/attachments/:attachmentId/extraction/reprocess',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.manage') },
     (request, reply) => controller.reprocess(request, reply),
   )
 }
@@ -48,25 +48,25 @@ export async function documentIntelligenceWorkspaceRoutes(fastify: FastifyInstan
 
   fastify.get<{ Querystring: { search?: string; status?: string } }>(
     '/overview',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.view') },
     (request, reply) => controller.overview(request, reply),
   )
 
   fastify.get<{ Params: { patientId: string } }>(
     '/patients/:patientId/documents',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.view') },
     (request, reply) => controller.patientDocuments(request, reply),
   )
 
   fastify.post<{ Body: { patientIds?: string[]; force?: boolean } }>(
     '/queue',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.manage') },
     (request, reply) => controller.queue(request, reply),
   )
 
   fastify.post<{ Params: { patientId: string }; Body: { attachmentIds?: string[] } }>(
     '/patients/:patientId/confirm',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('documentIntelligence.manage') },
     (request, reply) => controller.confirmPatient(request, reply),
   )
 }
