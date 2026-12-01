@@ -55,6 +55,16 @@ export const UpdateUserPermissionsSchema = z.object({
 
 export type UpdateUserPermissionsDto = z.infer<typeof UpdateUserPermissionsSchema>
 
+export const ListUsersQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).optional(),
+  q: z.string().max(100).optional(),
+  status: z.enum(['pending', 'approved', 'rejected']).optional(),
+  role: z.enum(['admin_doctor', 'doctor', 'lab', 'pharmacy', 'patient', 'clinic_staff', 'receptionist']).optional(),
+})
+
+export type ListUsersDto = z.infer<typeof ListUsersQuerySchema>
+
 /** Normalises a validated override map to the typed permission shape. */
 export function toPermissionOverrides(input: Record<string, boolean>): PermissionOverrides {
   const overrides: PermissionOverrides = {}

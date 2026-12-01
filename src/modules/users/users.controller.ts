@@ -3,6 +3,7 @@ import { UserService } from './users.service'
 import {
   ApprovePatientSchema,
   CreateStaffUserSchema,
+  ListUsersQuerySchema,
   UpdateNotificationPrefsSchema,
   UpdateUserPermissionsSchema,
 } from './users.schema'
@@ -10,9 +11,26 @@ import {
 export class UserController {
   constructor(private userService: UserService) {}
 
-  async findAll(_request: FastifyRequest, reply: FastifyReply) {
-    const data = await this.userService.findAll()
-    return reply.status(200).send({ success: true, data })
+  async findAll(request: FastifyRequest, reply: FastifyReply) {
+    const query = ListUsersQuerySchema.parse(request.query)
+    const result = await this.userService.findAll(query)
+
+    if (!query.page || !query.limit) {
+      return reply.status(200).send({ success: true, data: result.data, counts: result.counts })
+    }
+
+    return reply.status(200).send({
+      success: true,
+      data: result.data,
+      pagination: {
+        page: result.page,
+        limit: result.limit,
+        total: result.total,
+        totalPages: result.totalPages,
+        hasMore: result.hasMore,
+      },
+      counts: result.counts,
+    })
   }
 
   async findById(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {

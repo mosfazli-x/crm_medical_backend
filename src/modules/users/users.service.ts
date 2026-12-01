@@ -1,11 +1,12 @@
 import type { DB } from '../../db/client'
 import { users, patients } from '../../db/schema'
-import { eq, and, notInArray, desc, inArray } from 'drizzle-orm'
+import { eq, and, or, ilike, notInArray, desc, inArray, sql } from 'drizzle-orm'
 import { NotFoundError, ConflictError, ValidationError } from '../../shared/errors'
 import { PERMISSION_GROUPS, ROLE_PERMISSIONS, resolvePermissions } from '../../shared/permissions'
 import type {
   ApprovePatientDto,
   CreateStaffUserDto,
+  ListUsersDto,
   UpdateNotificationPrefsDto,
   UpdateUserPermissionsDto,
 } from './users.schema'
@@ -15,23 +16,92 @@ import bcrypt from 'bcrypt'
 export class UserService {
   constructor(private db: DB) {}
 
-  async findAll() {
-    return this.db
-      .select({
-        id: users.id,
-        phone: users.phone,
-        fullName: users.fullName,
-        role: users.role,
-        status: users.status,
-        organizationName: users.organizationName,
-        patientId: users.patientId,
-        smsEnabled: users.smsEnabled,
-        telegramEnabled: users.telegramEnabled,
-        permissionOverrides: users.permissionOverrides,
-        createdAt: users.createdAt,
-      })
+  async findAll(dto: ListUsersDto = {}) {
+    const USER_LIST_SELECT = {
+      id: users.id,
+      phone: users.phone,
+      fullName: users.fullName,
+      role: users.role,
+      status: users.status,
+      organizationName: users.organizationName,
+      patientId: users.patientId,
+      smsEnabled: users.smsEnabled,
+      telegramEnabled: users.telegramEnabled,
+      permissionOverrides: users.permissionOverrides,
+      createdAt: users.createdAt,
+    }
+
+    const conditions: ReturnType<typeof eq>[] = []
+    const pattern = dto.q ? `%${dto.q}%` : null
+    if (pattern) {
+      conditions.push(or(ilike(users.fullName, pattern), ilike(users.phone, pattern))!)
+    }
+    if (dto.status) conditions.push(eq(users.status, dto.status))
+    if (dto.role) conditions.push(eq(users.role, dto.role))
+
+    const where = conditions.length ? and(...conditions) : undefined
+
+    // Global per-status counts power the summary cards independently of filters.
+    const countRows = await this.db
+      .select({ status: users.status, count: sql<number>`count(*)::int` })
       .from(users)
-      .orderBy(desc(users.createdAt))
+      .groupBy(users.status)
+
+    const counts = { all: 0, pending: 0, approved: 0, rejected: 0 }
+    for (const row of countRows) {
+      counts.all += row.count
+      if (row.status === 'pending' || row.status === 'approved' || row.status === 'rejected') {
+        counts[row.status] = row.count
+      }
+    }
+
+    const paginated = Boolean(dto.page && dto.limit)
+
+    if (!paginated) {
+      const data = await this.db
+        .select(USER_LIST_SELECT)
+        .from(users)
+        .where(where)
+        .orderBy(desc(users.createdAt))
+
+      return {
+        data,
+        total: data.length,
+        page: 1,
+        limit: data.length,
+        totalPages: data.length === 0 ? 0 : 1,
+        hasMore: false,
+        counts,
+      }
+    }
+
+    const offset = (dto.page! - 1) * dto.limit!
+    const [rows, countResult] = await Promise.all([
+      this.db
+        .select(USER_LIST_SELECT)
+        .from(users)
+        .where(where)
+        .orderBy(desc(users.createdAt))
+        .limit(dto.limit!)
+        .offset(offset),
+      this.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(users)
+        .where(where),
+    ])
+
+    const total = countResult[0]?.count ?? 0
+    const totalPages = Math.ceil(total / dto.limit!)
+
+    return {
+      data: rows,
+      total,
+      page: dto.page!,
+      limit: dto.limit!,
+      totalPages,
+      hasMore: dto.page! < totalPages,
+      counts,
+    }
   }
 
   async findById(id: string) {

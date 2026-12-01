@@ -46,7 +46,7 @@ export async function documentIntelligenceWorkspaceRoutes(fastify: FastifyInstan
   const service = new DocumentExtractionService(fastify.db)
   const controller = new DocumentIntelligenceController(service)
 
-  fastify.get<{ Querystring: { search?: string; status?: string } }>(
+  fastify.get<{ Querystring: { search?: string; status?: string; page?: string; limit?: string } }>(
     '/overview',
     { preHandler: requirePermission('documentIntelligence.view') },
     (request, reply) => controller.overview(request, reply),

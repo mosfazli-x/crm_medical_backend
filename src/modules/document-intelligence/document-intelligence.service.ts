@@ -91,10 +91,19 @@ export interface DocumentOverviewStats {
   extractedTests: number
 }
 
+export interface DocumentOverviewPagination {
+  page: number
+  limit: number
+  total: number
+  totalPages: number
+  hasMore: boolean
+}
+
 export interface DocumentOverviewResult {
   patients: PatientDocumentOverview[]
   stats: DocumentOverviewStats
   generatedAt: Date
+  pagination?: DocumentOverviewPagination
 }
 
 export interface PatientDocumentItem {
@@ -191,7 +200,12 @@ export class DocumentExtractionService {
    * Aggregated view of every patient's uploaded documents and extraction
    * progress. Used by the document intelligence workspace.
    */
-  async getOverview(options: { search?: string; status?: string } = {}): Promise<DocumentOverviewResult> {
+  async getOverview(options: {
+    search?: string
+    status?: string
+    page?: number
+    limit?: number
+  } = {}): Promise<DocumentOverviewResult> {
     const rows = await this.db
       .select({
         patientId: patients.id,
@@ -315,7 +329,30 @@ export class DocumentExtractionService {
       (a, b) => (b.lastUploadedAt?.getTime() ?? 0) - (a.lastUploadedAt?.getTime() ?? 0),
     )
 
-    return { patients: list, stats, generatedAt: new Date() }
+    const total = list.length
+    const paginated = Boolean(options.page && options.limit)
+
+    if (!paginated) {
+      return { patients: list, stats, generatedAt: new Date() }
+    }
+
+    const page = options.page!
+    const limit = options.limit!
+    const offset = (page - 1) * limit
+    const totalPages = Math.ceil(total / limit)
+
+    return {
+      patients: list.slice(offset, offset + limit),
+      stats,
+      generatedAt: new Date(),
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages,
+        hasMore: page < totalPages,
+      },
+    }
   }
 
   /**
