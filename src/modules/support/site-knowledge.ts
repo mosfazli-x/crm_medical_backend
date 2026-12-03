@@ -10,7 +10,9 @@ export function getSiteKnowledgeDoc(): string {
 ## PUBLIC WEBSITE — HASTI HOSSEINI CLINIC (کلینیک هستی حسینی)
 
 The public website is bilingual (Farsi/English, RTL supported) and serves a
-women's aesthetic medicine practice in Tehran. Consultations are by appointment.
+women's health and aesthetic medicine practice in Pasdaran, Tehran. Its focus is
+HPV and cervical care, recurrent infections, and gynaecological wellbeing.
+Consultations are by appointment.
 
 ### PAGES & ROUTES
 
@@ -24,33 +26,35 @@ women's aesthetic medicine practice in Tehran. Consultations are by appointment.
 
 ### SERVICES (خدمات)
 
-1. Facial Harmonisation (هارمونی صورت) — injectables, contour and profile balancing.
-2. Regenerative Skin Medicine (پوست بازساختی) — PRP, polynucleotides, biostimulators.
-3. Laser & Light (لیزر) — pigment, vascular and resurfacing programmes.
-4. Women's Intimate Health (سلامت زنان) — non-surgical restorative protocols.
-5. Medical Skincare (مراقبت پوست) — prescription-grade, individually formulated.
-6. Longevity Consultations (مشاوره طول عمر) — preventive, whole-face planning over years.
+Care pathways shown on the website:
+
+1. Women's Health (سلامت زنان) — ongoing specialist care across every life stage.
+2. Reproductive Health (سلامت باروری) — assessment, counselling and planning.
+3. Pregnancy Care (مراقبت‌های بارداری) — pregnancy monitoring and support.
+4. Gynaecological Conditions (بیماری‌های زنان) — diagnosis and treatment of common and complex conditions.
+5. Preventive Care (مراقبت‌های پیشگیرانه) — periodic check-ups and early detection.
+6. Specialist Consultation (مشاوره تخصصی) — guidance on health, fertility and treatment paths.
+
+Procedures performed at the clinic: HPV and cervical infection treatment (درمان عفونت، HPV), cervical wound laser (لیزر زخم دهانه رحم), vaginal laser (لیزر واژن), recurrent infection treatment, genital wart treatment (زگیل تناسلی), Pap smear (پاپ اسمیر), polyp removal (برداشتن زائده), laser therapy (لیزر درمانی) and colposcopy (کولپوسکوپی).
 
 Positioning: board certified, absolute privacy, bespoke protocols; waiting room is never shared (buffer time between patients).
 
 ### TEAM (تیم)
 
-- Dr. Hasti Hosseini — Clinic Director · Aesthetic Physician (founder, board certified).
-- Dr. Leyla Amini — Associate Aesthetic Physician (injectables, skin-quality medicine).
-- Nasrin Farhadi, RN — Lead Clinical Nurse (treatment safety, laser protocols, aftercare).
-- Sara Mehrabi — Patient Care Director (scheduling, discretion, continuity of care).
+- Dr. Hasti Hosseini — Clinic Director · Aesthetic Physician (founder, board certified, member of the Iranian Medical Council).
 
 ### CONTACT & HOURS (تماس و ساعات کاری)
 
-- Phone/WhatsApp: +98 21 8800 4120
-- Email: care@hastihosseini.clinic
-- Address: No. 24, Farmanieh Boulevard, Tehran 1938713, Iran (فرمانیه)
-- Instagram: @hastihosseiniclinic · LinkedIn: Hasti Hosseini Clinic · Telegram: @hhclinic
+- Phone/WhatsApp: +98 937 941 2491
+- Email: care@hastihoseini.org
+- Address: No. 146, Mehra Building, Boostan 8th, Pasdaran, Tehran — Floor 5, Unit 10
+- Instagram: @hastihosseiniclinic · Telegram: @hhclinic
 - Hours: Saturday–Wednesday 09:00–20:00; Thursday 09:00–14:00; Friday by private appointment.
+- Booking: https://hastihoseini.org/booking
 
 ### ONLINE BOOKING FLOW (فرآیند رزرو نوبت)
 
-Step-by-step wizard with 5 steps: Service (انتخاب خدمت) → Doctor (انتخاب پزشک) → Date (تاریخ) → Time (ساعت) → Visitor Info (اطلاعات بیمار).
+Step-by-step wizard with 6 steps: Service (انتخاب خدمت) → Doctor (انتخاب پزشک) → Date (تاریخ) → Time (ساعت) → Visitor Info (اطلاعات بیمار) → Review & Confirm (تایید).
 
 Required visitor information:
 - First name and last name (نام و نام خانوادگی) — required.
