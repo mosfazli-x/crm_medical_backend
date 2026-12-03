@@ -4,6 +4,7 @@ import {
   CreateSmsBroadcastSchema,
   UpdateSmsBroadcastSchema,
   RunSmsBroadcastSchema,
+  PreviewSmsBroadcastSchema,
   ListSmsBroadcastsQuerySchema,
 } from './sms-broadcast.schema'
 
@@ -15,6 +16,12 @@ export class SmsBroadcastController {
     const userId = (request.user as any)?.id ?? null
     const broadcast = await this.broadcastService.create(dto, userId)
     return reply.status(201).send({ success: true, data: broadcast })
+  }
+
+  async preview(request: FastifyRequest, reply: FastifyReply) {
+    const dto = PreviewSmsBroadcastSchema.parse(request.body)
+    const data = await this.broadcastService.preview(dto)
+    return reply.status(200).send({ success: true, data })
   }
 
   async list(request: FastifyRequest, reply: FastifyReply) {

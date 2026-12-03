@@ -64,6 +64,16 @@ export const RunSmsBroadcastSchema = z.object({
   force: z.boolean().optional().default(false),
 })
 
+/**
+ * Cost/recipient estimate for a broadcast that has not been saved yet, so the
+ * operator can see what a send will cost before committing to it.
+ */
+export const PreviewSmsBroadcastSchema = z.object({
+  message: z.string().min(1, 'Message text is required').max(2000),
+  targetType: z.enum(['all', 'specific']).default('all'),
+  targetPatientIds: z.array(z.string().uuid()).optional().default([]),
+})
+
 export const ListSmsBroadcastsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -77,7 +87,27 @@ export const ListSmsBroadcastsQuerySchema = z.object({
 export type CreateSmsBroadcastDto = z.infer<typeof CreateSmsBroadcastSchema>
 export type UpdateSmsBroadcastDto = z.infer<typeof UpdateSmsBroadcastSchema>
 export type RunSmsBroadcastDto = z.infer<typeof RunSmsBroadcastSchema>
+export type PreviewSmsBroadcastDto = z.infer<typeof PreviewSmsBroadcastSchema>
 export type ListSmsBroadcastsQueryDto = z.infer<typeof ListSmsBroadcastsQuerySchema>
+
+export interface SmsBroadcastPreview {
+  /** Deliverable patients matched by the target. */
+  recipientCount: number
+  /** Billed segments across all recipients (recipients x segments each). */
+  smsCount: number
+  /** Largest segment count any single recipient's message needs. */
+  maxSegmentsPerRecipient: number
+  /** Whether the text needs UCS-2 encoding (Persian/Arabic). */
+  unicode: boolean
+  /** Configured price of one SMS segment, in rial. Zero means "not configured". */
+  unitCostRial: number
+  /** Estimated spend for one run, in rial, as a string for bigint safety. */
+  estimatedCostRial: string
+  /** Remaining SMS credit from settings, when known. */
+  creditRemaining: number | null
+  /** Whether the remaining credit covers the run; null when credit is unknown. */
+  creditSufficient: boolean | null
+}
 
 export interface SmsBroadcastRow {
   id: string

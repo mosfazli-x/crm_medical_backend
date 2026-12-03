@@ -608,6 +608,14 @@ export const labResults = pgTable('lab_results', {
     performedBy: varchar('performed_by', { length: 200 }),
     validatedById: uuid('validated_by_id').references(() => users.id),
     validatedAt: timestamp('validated_at'),
+    /**
+     * Critical results must be explicitly acknowledged by a clinician. The
+     * escalation is a closed loop: notify on creation, record who acknowledged
+     * and when, and never re-notify for the same result.
+     */
+    isCritical: boolean('is_critical').default(false).notNull(),
+    criticalAcknowledgedAt: timestamp('critical_acknowledged_at'),
+    criticalAcknowledgedBy: uuid('critical_acknowledged_by').references(() => users.id),
     sourceAttachmentId: uuid('source_attachment_id').references(() => attachments.id, { onDelete: 'set null' }),
     extractionId: uuid('extraction_id').references(() => documentExtractions.id, { onDelete: 'set null' }),
     reviewStatus: varchar('review_status', { length: 20 }).default('manual'),
@@ -620,6 +628,7 @@ export const labResults = pgTable('lab_results', {
     performedDateIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_performed_date ON lab_results(performed_date)`,
     labOrderIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_lab_order ON lab_results(lab_order_id)`,
     reportTypeIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_report_type ON lab_results(report_type)`,
+    criticalIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_critical ON lab_results(is_critical) WHERE is_critical = true AND critical_acknowledged_at IS NULL`,
     extractionIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_extraction ON lab_results(extraction_id)`,
 }))
 

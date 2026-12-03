@@ -97,6 +97,11 @@ export class SettingsService {
       { key: 'sms_sent', value: '0', description: 'تعداد پیامک‌های ارسال شده' },
       { key: 'sms_enabled', value: 'true', description: 'فعال/غیرفعال بودن ارسال پیامک' },
       {
+        key: 'sms_unit_cost_rial',
+        value: '1500',
+        description: 'هزینه هر پیامک (ریال) برای برآورد هزینه ارسال',
+      },
+      {
         key: 'followup_reminder_days',
         value: '3',
         description: 'تعداد روز قبل از موعد مراجعه بعدی برای ارسال یادآوری (پیش‌فرض کلینیک)',

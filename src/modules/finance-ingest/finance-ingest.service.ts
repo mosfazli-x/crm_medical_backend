@@ -16,6 +16,7 @@ import {
   ValidationError,
 } from '../../shared/errors'
 import { isUniqueViolation } from '../../shared/utils'
+import { notifyBudgetThreshold } from '../cashbook/budget-alert.service'
 import { buildDedupeInput, parseBankSms, type ParsedSms } from './sms-parser'
 import type {
   ApproveMessageDto,
@@ -309,7 +310,12 @@ export class FinanceIngestService {
     if (!categoryId) return { entryId: null, reason: 'no_category' }
 
     const [category] = await this.db
-      .select({ id: cashbookCategories.id, kind: cashbookCategories.kind, isArchived: cashbookCategories.isArchived })
+      .select({
+        id: cashbookCategories.id,
+        name: cashbookCategories.name,
+        kind: cashbookCategories.kind,
+        isArchived: cashbookCategories.isArchived,
+      })
       .from(cashbookCategories)
       .where(and(eq(cashbookCategories.id, categoryId), eq(cashbookCategories.userId, userId)))
       .limit(1)
@@ -344,6 +350,17 @@ export class FinanceIngestService {
           externalRef: parsed.externalRef ?? null,
         })
         .returning({ id: cashbookEntries.id })
+
+      // Automated bank expenses must alert exactly like manually typed ones.
+      await notifyBudgetThreshold(this.db, {
+        ownerId: userId,
+        categoryId,
+        categoryName: category.name,
+        categoryKind: category.kind,
+        entryDate,
+        amountRial,
+        excludeEntryId: entry!.id,
+      })
 
       return { entryId: entry!.id, reason: null }
     } catch (error) {
