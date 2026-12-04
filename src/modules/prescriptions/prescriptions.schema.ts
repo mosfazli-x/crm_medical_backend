@@ -13,6 +13,18 @@ export const CreatePrescriptionSchema = z.object({
   instructions: z.string().optional(),
   start_date: z.string().optional(),
   end_date: z.string().optional(),
+  /**
+   * Set once the prescriber has reviewed the safety alerts returned by a
+   * previous attempt. Contraindicated combinations cannot be overridden.
+   */
+  acknowledge_alerts: z.boolean().optional().default(false),
+  override_reason: z.string().max(500).optional(),
+})
+
+export const CheckPrescriptionSchema = z.object({
+  patient_id: z.string().uuid(),
+  medication_name: z.string().min(1).max(255),
+  exclude_prescription_id: z.string().uuid().optional().nullable(),
 })
 
 export const UpdatePrescriptionSchema = z.object({

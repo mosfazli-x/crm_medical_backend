@@ -126,6 +126,12 @@ export async function buildApp() {
   await app.register(patientNotesRoutes, { prefix: '/api/patient-notes' })
   await app.register(loginHistoryRoutes, { prefix: '/api/login-history' })
   await app.register(blogRoutes, { prefix: '/api/blog' })
+  await app.register(receptionRoutes, { prefix: '/api/reception' })
+  await app.register(insuranceRoutes, { prefix: '/api/insurance' })
+  await app.register(vitalsRoutes, { prefix: '/api/vitals' })
+  await app.register(diagnosesRoutes, { prefix: '/api/diagnoses' })
+  await app.register(procurementRoutes, { prefix: '/api/procurement' })
+  await app.register(invoicingRoutes, { prefix: '/api/invoicing' })
 
   // Initialize token revocation cache
   initRevocationCache((app as any).db)
@@ -141,6 +147,22 @@ export async function buildApp() {
   // Seed default consumable items
   const consumablesSvc = new ConsumablesService((app as any).db)
   await consumablesSvc.ensureDefaults()
+
+  // Seed the ICD-10 catalogue used by diagnoses and clinical documentation
+  try {
+    const diagnosesSvc = new DiagnosesService((app as any).db)
+    await diagnosesSvc.ensureDefaults()
+  } catch (error) {
+    app.log.warn({ error }, 'Failed to seed ICD-10 catalogue')
+  }
+
+  // Seed the curated drug-interaction table and drug alias map
+  try {
+    const safetySvc = new PrescriptionSafetyService((app as any).db)
+    await safetySvc.ensureDefaults()
+  } catch (error) {
+    app.log.warn({ error }, 'Failed to seed drug safety reference data')
+  }
 
   // Daily follow-up reminder SMS sweep
   startFollowUpReminderScheduler((app as any).db)
@@ -212,3 +234,10 @@ import { blogRoutes } from './modules/blog'
 import { smsBroadcastRoutes } from './modules/sms-broadcast'
 import { startSmsBroadcastScheduler } from './shared/schedulers/sms-broadcast.scheduler'
 import { SettingsService } from './modules/settings'
+import { receptionRoutes } from './modules/reception'
+import { insuranceRoutes } from './modules/insurance'
+import { vitalsRoutes } from './modules/vitals'
+import { diagnosesRoutes, DiagnosesService } from './modules/diagnoses'
+import { procurementRoutes } from './modules/procurement'
+import { invoicingRoutes } from './modules/invoicing'
+import { PrescriptionSafetyService } from './modules/prescriptions'

@@ -114,6 +114,20 @@ export const visits = pgTable('visits', {
     visitReason: varchar('visit_reason', { length: 255 }),
     notes: text('notes'),
 
+    /* ─── Structured clinical documentation (EMR) ─── */
+    /** The patient's own words for why they presented. */
+    chiefComplaint: varchar('chief_complaint', { length: 500 }),
+    /** Narrative of the current problem from onset to presentation. */
+    historyOfPresentIllness: text('history_of_present_illness'),
+    /** Physical examination findings, system by system. */
+    examination: text('examination'),
+    /** Reported symptoms, one per line. */
+    symptoms: text('symptoms'),
+    /** Objective findings / observations recorded during the encounter. */
+    findings: text('findings'),
+    /** Clinician's overall assessment narrative (diagnoses live in visit_diagnoses). */
+    assessment: text('assessment'),
+
     visitDate: timestamp('visit_date').notNull(),
     durationMinutes: integer('duration_minutes').default(30),
     status: varchar('status', { length: 20 }).default('confirmed'),
@@ -1119,6 +1133,10 @@ export const stockMovements = pgTable('stock_movements', {
     reference: varchar('reference', { length: 100 }),
     referenceType: varchar('reference_type', { length: 50 }),
     description: text('description'),
+    /** Batch the movement was drawn from, when the product is batch-tracked. */
+    batchId: uuid('batch_id'),
+    /** Denormalised expiry of the consumed batch, for expiry-aware reporting. */
+    expiryDate: date('expiry_date'),
     performedById: uuid('performed_by_id').references(() => users.id),
     performedAt: timestamp('performed_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -1591,4 +1609,579 @@ export const smsBroadcastLogs = pgTable('sms_broadcast_logs', {
     sentAtIdx: index('idx_sms_broadcast_logs_sent_at').on(table.sentAt),
     statusIdx: index('idx_sms_broadcast_logs_status').on(table.status),
     uniqBroadcastPatientDay: sql`CREATE UNIQUE INDEX IF NOT EXISTS uq_sms_broadcast_logs_broadcast_patient_day ON sms_broadcast_logs(broadcast_id, patient_id, date(sent_at))`,
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   1. RECEPTION & QUEUE MANAGEMENT
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+/** Physical consultation rooms patients are called into. */
+export const clinicRooms = pgTable('clinic_rooms', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 120 }).notNull(),
+    location: varchar('location', { length: 200 }),
+    notes: text('notes'),
+    isActive: boolean('is_active').default(true).notNull(),
+    sortOrder: integer('sort_order').default(0).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    activeIdx: index('idx_clinic_rooms_active').on(table.isActive, table.sortOrder),
+}));
+
+/**
+ * One row per patient arrival. Drives the reception dashboard, the queue
+ * number shown to the patient and the consultation lifecycle timestamps.
+ */
+export const queueEntries = pgTable('queue_entries', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    visitId: uuid('visit_id').references(() => visits.id, { onDelete: 'set null' }),
+    appointmentId: uuid('appointment_id').references(() => appointments.id, { onDelete: 'set null' }),
+    doctorId: uuid('doctor_id').references(() => users.id, { onDelete: 'set null' }),
+    roomId: uuid('room_id').references(() => clinicRooms.id, { onDelete: 'set null' }),
+    queueDate: date('queue_date').notNull(),
+    /** Daily sequential queue number, restarts at 1 every day. */
+    queueNumber: integer('queue_number').notNull(),
+    /** Human readable reception reference, e.g. `R-14040115-007`. */
+    receptionNumber: varchar('reception_number', { length: 40 }).notNull(),
+    /** `walk_in` = unplanned arrival, `scheduled` = came from a booking. */
+    source: varchar('source', { length: 20 }).default('walk_in').notNull(),
+    priority: varchar('priority', { length: 20 }).default('normal').notNull(),
+    status: varchar('status', { length: 25 }).default('waiting').notNull(),
+    checkedInAt: timestamp('checked_in_at').defaultNow().notNull(),
+    calledAt: timestamp('called_at'),
+    consultationStartedAt: timestamp('consultation_started_at'),
+    consultationCompletedAt: timestamp('consultation_completed_at'),
+    checkedOutAt: timestamp('checked_out_at'),
+    notes: text('notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    dateStatusIdx: index('idx_queue_entries_date_status').on(table.queueDate, table.status),
+    patientIdx: index('idx_queue_entries_patient').on(table.patientId),
+    doctorDateIdx: index('idx_queue_entries_doctor_date').on(table.doctorId, table.queueDate),
+    numberUnique: uniqueIndex('uq_queue_entries_date_number').on(table.queueDate, table.queueNumber),
+    statusCheck: check('chk_queue_entries_status', sql`${table.status} IN ('waiting', 'called', 'in_consultation', 'completed', 'checked_out', 'no_show', 'cancelled')`),
+    priorityCheck: check('chk_queue_entries_priority', sql`${table.priority} IN ('normal', 'urgent', 'emergency')`),
+    sourceCheck: check('chk_queue_entries_source', sql`${table.source} IN ('walk_in', 'scheduled')`),
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   2. INSURANCE MANAGEMENT
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+export const insuranceProviders = pgTable('insurance_providers', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 200 }).notNull(),
+    code: varchar('code', { length: 50 }),
+    /** `basic` (پایه) or `supplementary` (تکمیلی). */
+    type: varchar('type', { length: 30 }).default('basic').notNull(),
+    contactName: varchar('contact_name', { length: 150 }),
+    phone: varchar('phone', { length: 30 }),
+    email: varchar('email', { length: 200 }),
+    address: text('address'),
+    notes: text('notes'),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    activeIdx: index('idx_insurance_providers_active').on(table.isActive),
+    codeUnique: uniqueIndex('uq_insurance_providers_code').on(table.code),
+    typeCheck: check('chk_insurance_providers_type', sql`${table.type} IN ('basic', 'supplementary', 'other')`),
+}));
+
+export const insurancePlans = pgTable('insurance_plans', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    providerId: uuid('provider_id').notNull().references(() => insuranceProviders.id, { onDelete: 'cascade' }),
+    name: varchar('name', { length: 200 }).notNull(),
+    code: varchar('code', { length: 50 }),
+    /** Percentage of the tariff the insurer pays (0-100). */
+    coverageRate: decimal('coverage_rate', { precision: 5, scale: 2 }).default('0').notNull(),
+    /** Percentage the patient always pays regardless of coverage. */
+    copaymentRate: decimal('copayment_rate', { precision: 5, scale: 2 }).default('0').notNull(),
+    /** Fixed amount the patient pays before coverage starts. */
+    deductibleAmount: decimal('deductible_amount', { precision: 12, scale: 2 }).default('0').notNull(),
+    maxCoverageAmount: decimal('max_coverage_amount', { precision: 14, scale: 2 }),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    notes: text('notes'),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    providerIdx: index('idx_insurance_plans_provider').on(table.providerId, table.isActive),
+    coverageCheck: check('chk_insurance_plans_coverage', sql`${table.coverageRate} >= 0 AND ${table.coverageRate} <= 100`),
+    copaymentCheck: check('chk_insurance_plans_copayment', sql`${table.copaymentRate} >= 0 AND ${table.copaymentRate} <= 100`),
+}));
+
+/** A patient's membership in an insurance plan (policy + eligibility state). */
+export const patientInsurancePolicies = pgTable('patient_insurance_policies', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    providerId: uuid('provider_id').notNull().references(() => insuranceProviders.id),
+    planId: uuid('plan_id').references(() => insurancePlans.id, { onDelete: 'set null' }),
+    policyNumber: varchar('policy_number', { length: 80 }),
+    membershipNumber: varchar('membership_number', { length: 80 }),
+    holderName: varchar('holder_name', { length: 200 }),
+    holderNationalId: char('holder_national_id', { length: 10 }),
+    /** `self`, `spouse`, `child`, `parent`, `other`. */
+    relationship: varchar('relationship', { length: 30 }).default('self').notNull(),
+    validFrom: date('valid_from'),
+    validTo: date('valid_to'),
+    /** `active`, `expired`, `suspended`, `cancelled`. */
+    status: varchar('status', { length: 20 }).default('active').notNull(),
+    /** `unknown`, `eligible`, `ineligible`. */
+    eligibilityStatus: varchar('eligibility_status', { length: 20 }).default('unknown').notNull(),
+    eligibilityCheckedAt: timestamp('eligibility_checked_at'),
+    eligibilityNotes: text('eligibility_notes'),
+    isPrimary: boolean('is_primary').default(true).notNull(),
+    notes: text('notes'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    patientIdx: index('idx_patient_insurance_policies_patient').on(table.patientId, table.isPrimary),
+    providerIdx: index('idx_patient_insurance_policies_provider').on(table.providerId),
+    policyUnique: uniqueIndex('uq_patient_insurance_policies_number').on(table.providerId, table.policyNumber),
+    statusCheck: check('chk_patient_insurance_policies_status', sql`${table.status} IN ('active', 'expired', 'suspended', 'cancelled')`),
+    eligibilityCheck: check('chk_patient_insurance_policies_eligibility', sql`${table.eligibilityStatus} IN ('unknown', 'eligible', 'ineligible')`),
+}));
+
+export const insuranceClaims = pgTable('insurance_claims', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    claimNumber: varchar('claim_number', { length: 40 }).notNull().unique(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    policyId: uuid('policy_id').references(() => patientInsurancePolicies.id, { onDelete: 'set null' }),
+    providerId: uuid('provider_id').notNull().references(() => insuranceProviders.id),
+    invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    /** draft | submitted | under_review | approved | partially_approved | rejected | settled | cancelled */
+    status: varchar('status', { length: 25 }).default('draft').notNull(),
+    serviceDateFrom: date('service_date_from'),
+    serviceDateTo: date('service_date_to'),
+    totalAmount: decimal('total_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    claimedAmount: decimal('claimed_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    approvedAmount: decimal('approved_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    rejectedAmount: decimal('rejected_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    patientShareAmount: decimal('patient_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    deductibleApplied: decimal('deductible_applied', { precision: 14, scale: 2 }).default('0').notNull(),
+    submittedAt: timestamp('submitted_at'),
+    respondedAt: timestamp('responded_at'),
+    settledAt: timestamp('settled_at'),
+    rejectionReason: text('rejection_reason'),
+    notes: text('notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    statusIdx: index('idx_insurance_claims_status').on(table.status, table.createdAt),
+    patientIdx: index('idx_insurance_claims_patient').on(table.patientId),
+    providerIdx: index('idx_insurance_claims_provider').on(table.providerId, table.status),
+    invoiceIdx: index('idx_insurance_claims_invoice').on(table.invoiceId),
+    statusCheck: check('chk_insurance_claims_status', sql`${table.status} IN ('draft', 'submitted', 'under_review', 'approved', 'partially_approved', 'rejected', 'settled', 'cancelled')`),
+}));
+
+export const insuranceClaimItems = pgTable('insurance_claim_items', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    claimId: uuid('claim_id').notNull().references(() => insuranceClaims.id, { onDelete: 'cascade' }),
+    billingRecordId: uuid('billing_record_id').references(() => billingRecords.id, { onDelete: 'set null' }),
+    invoiceItemId: uuid('invoice_item_id').references(() => invoiceItems.id, { onDelete: 'set null' }),
+    serviceCode: varchar('service_code', { length: 50 }),
+    description: varchar('description', { length: 500 }).notNull(),
+    serviceDate: date('service_date'),
+    amount: decimal('amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    claimedAmount: decimal('claimed_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    approvedAmount: decimal('approved_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    patientShareAmount: decimal('patient_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    /** pending | approved | partially_approved | rejected */
+    status: varchar('status', { length: 25 }).default('pending').notNull(),
+    rejectionReason: text('rejection_reason'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    claimIdx: index('idx_insurance_claim_items_claim').on(table.claimId),
+    billingIdx: index('idx_insurance_claim_items_billing').on(table.billingRecordId),
+    statusCheck: check('chk_insurance_claim_items_status', sql`${table.status} IN ('pending', 'approved', 'partially_approved', 'rejected')`),
+}));
+
+export const insuranceSettlements = pgTable('insurance_settlements', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    claimId: uuid('claim_id').notNull().references(() => insuranceClaims.id, { onDelete: 'cascade' }),
+    providerId: uuid('provider_id').notNull().references(() => insuranceProviders.id),
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    receivedAt: timestamp('received_at').defaultNow().notNull(),
+    method: varchar('method', { length: 30 }).default('bank_transfer').notNull(),
+    reference: varchar('reference', { length: 120 }),
+    notes: text('notes'),
+    recordedById: uuid('recorded_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    claimIdx: index('idx_insurance_settlements_claim').on(table.claimId),
+    providerIdx: index('idx_insurance_settlements_provider').on(table.providerId, table.receivedAt),
+    amountCheck: check('chk_insurance_settlements_amount', sql`${table.amount} > 0`),
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   3. CLINICAL SAFETY — ICD-10, diagnoses, treatment plans, drug interactions
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+export const icdCodes = pgTable('icd_codes', {
+    code: varchar('code', { length: 10 }).primaryKey(),
+    title: varchar('title', { length: 500 }).notNull(),
+    titleFa: varchar('title_fa', { length: 500 }),
+    chapter: varchar('chapter', { length: 200 }),
+    category: varchar('category', { length: 100 }),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    titleIdx: index('idx_icd_codes_title').on(table.title),
+    categoryIdx: index('idx_icd_codes_category').on(table.category),
+    activeIdx: index('idx_icd_codes_active').on(table.isActive),
+}));
+
+export const visitDiagnoses = pgTable('visit_diagnoses', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    visitId: uuid('visit_id').references(() => visits.id, { onDelete: 'set null' }),
+    icdCode: varchar('icd_code', { length: 10 }).references(() => icdCodes.code, { onDelete: 'set null' }),
+    description: varchar('description', { length: 500 }),
+    /** preliminary | final | secondary */
+    diagnosisType: varchar('diagnosis_type', { length: 20 }).default('preliminary').notNull(),
+    /** provisional | confirmed | ruled_out */
+    certainty: varchar('certainty', { length: 20 }).default('provisional').notNull(),
+    diagnosedAt: timestamp('diagnosed_at').defaultNow().notNull(),
+    notes: text('notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    patientIdx: index('idx_visit_diagnoses_patient').on(table.patientId, table.diagnosedAt),
+    visitIdx: index('idx_visit_diagnoses_visit').on(table.visitId),
+    icdIdx: index('idx_visit_diagnoses_icd').on(table.icdCode),
+    typeCheck: check('chk_visit_diagnoses_type', sql`${table.diagnosisType} IN ('preliminary', 'final', 'secondary')`),
+    certaintyCheck: check('chk_visit_diagnoses_certainty', sql`${table.certainty} IN ('provisional', 'confirmed', 'ruled_out')`),
+}));
+
+export const treatmentPlans = pgTable('treatment_plans', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    visitId: uuid('visit_id').references(() => visits.id, { onDelete: 'set null' }),
+    diagnosisId: uuid('diagnosis_id').references(() => visitDiagnoses.id, { onDelete: 'set null' }),
+    title: varchar('title', { length: 300 }).notNull(),
+    goals: text('goals'),
+    interventions: text('interventions'),
+    /** Snapshot of the medications in the plan: [{ name, dosage, frequency, duration }]. */
+    medications: jsonb('medications').$type<Array<{ name: string; dosage?: string; frequency?: string; duration?: string }>>().default([]),
+    followUpDate: date('follow_up_date'),
+    /** active | completed | cancelled */
+    status: varchar('status', { length: 20 }).default('active').notNull(),
+    progressNotes: text('progress_notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    patientIdx: index('idx_treatment_plans_patient').on(table.patientId, table.status),
+    visitIdx: index('idx_treatment_plans_visit').on(table.visitId),
+    statusCheck: check('chk_treatment_plans_status', sql`${table.status} IN ('active', 'completed', 'cancelled')`),
+}));
+
+/**
+ * Curated pairwise drug interaction reference. Drug names are stored
+ * normalised (lower-case, trimmed) so lookups can compare both directions.
+ */
+export const drugInteractions = pgTable('drug_interactions', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    drugA: varchar('drug_a', { length: 150 }).notNull(),
+    drugB: varchar('drug_b', { length: 150 }).notNull(),
+    /** minor | moderate | major | contraindicated */
+    severity: varchar('severity', { length: 20 }).notNull(),
+    description: text('description').notNull(),
+    recommendation: text('recommendation'),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    pairUnique: uniqueIndex('uq_drug_interactions_pair').on(table.drugA, table.drugB),
+    drugAIdx: index('idx_drug_interactions_drug_a').on(table.drugA),
+    drugBIdx: index('idx_drug_interactions_drug_b').on(table.drugB),
+    severityCheck: check('chk_drug_interactions_severity', sql`${table.severity} IN ('minor', 'moderate', 'major', 'contraindicated')`),
+}));
+
+/**
+ * Maps whatever the prescriber typed (brand name, Persian transliteration,
+ * misspelling) onto a canonical generic name so interaction and allergy
+ * checks actually fire. Aliases are stored normalised.
+ */
+export const drugAliases = pgTable('drug_aliases', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    alias: varchar('alias', { length: 150 }).notNull(),
+    genericName: varchar('generic_name', { length: 150 }).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    aliasUnique: uniqueIndex('uq_drug_aliases_alias').on(table.alias),
+    genericIdx: index('idx_drug_aliases_generic').on(table.genericName),
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   4. PROCUREMENT — suppliers, purchase orders, goods receipts, batches
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+export const suppliers = pgTable('suppliers', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: varchar('name', { length: 255 }).notNull(),
+    code: varchar('code', { length: 50 }),
+    contactName: varchar('contact_name', { length: 150 }),
+    phone: varchar('phone', { length: 30 }),
+    email: varchar('email', { length: 200 }),
+    address: text('address'),
+    taxId: varchar('tax_id', { length: 50 }),
+    paymentTerms: varchar('payment_terms', { length: 100 }),
+    notes: text('notes'),
+    isActive: boolean('is_active').default(true).notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    activeIdx: index('idx_suppliers_active').on(table.isActive),
+    nameIdx: index('idx_suppliers_name').on(table.name),
+}));
+
+export const purchaseOrders = pgTable('purchase_orders', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    orderNumber: varchar('order_number', { length: 40 }).notNull().unique(),
+    supplierId: uuid('supplier_id').notNull().references(() => suppliers.id),
+    /** draft | ordered | partially_received | received | cancelled */
+    status: varchar('status', { length: 25 }).default('draft').notNull(),
+    orderDate: date('order_date').notNull(),
+    expectedDate: date('expected_date'),
+    subtotal: decimal('subtotal', { precision: 14, scale: 2 }).default('0').notNull(),
+    discountAmount: decimal('discount_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    taxAmount: decimal('tax_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    shippingAmount: decimal('shipping_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    totalAmount: decimal('total_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    notes: text('notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    approvedById: uuid('approved_by_id').references(() => users.id),
+    approvedAt: timestamp('approved_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    supplierIdx: index('idx_purchase_orders_supplier').on(table.supplierId),
+    statusIdx: index('idx_purchase_orders_status').on(table.status, table.orderDate),
+    statusCheck: check('chk_purchase_orders_status', sql`${table.status} IN ('draft', 'ordered', 'partially_received', 'received', 'cancelled')`),
+}));
+
+export const purchaseOrderItems = pgTable('purchase_order_items', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    purchaseOrderId: uuid('purchase_order_id').notNull().references(() => purchaseOrders.id, { onDelete: 'cascade' }),
+    productId: uuid('product_id').references(() => products.id, { onDelete: 'set null' }),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: decimal('quantity', { precision: 12, scale: 3 }).notNull(),
+    unitCost: decimal('unit_cost', { precision: 12, scale: 2 }).notNull(),
+    discountAmount: decimal('discount_amount', { precision: 12, scale: 2 }).default('0').notNull(),
+    taxRate: decimal('tax_rate', { precision: 5, scale: 2 }).default('0').notNull(),
+    lineTotal: decimal('line_total', { precision: 14, scale: 2 }).default('0').notNull(),
+    receivedQuantity: decimal('received_quantity', { precision: 12, scale: 3 }).default('0').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    orderIdx: index('idx_purchase_order_items_order').on(table.purchaseOrderId),
+    productIdx: index('idx_purchase_order_items_product').on(table.productId),
+    quantityCheck: check('chk_purchase_order_items_quantity', sql`${table.quantity} > 0`),
+}));
+
+export const goodsReceipts = pgTable('goods_receipts', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    receiptNumber: varchar('receipt_number', { length: 40 }).notNull().unique(),
+    purchaseOrderId: uuid('purchase_order_id').references(() => purchaseOrders.id, { onDelete: 'set null' }),
+    supplierId: uuid('supplier_id').notNull().references(() => suppliers.id),
+    receivedDate: date('received_date').notNull(),
+    /** Supplier's own invoice for this delivery (purchase invoice). */
+    supplierInvoiceNumber: varchar('supplier_invoice_number', { length: 80 }),
+    supplierInvoiceDate: date('supplier_invoice_date'),
+    invoiceAmount: decimal('invoice_amount', { precision: 14, scale: 2 }),
+    totalAmount: decimal('total_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    notes: text('notes'),
+    receivedById: uuid('received_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    orderIdx: index('idx_goods_receipts_order').on(table.purchaseOrderId),
+    supplierIdx: index('idx_goods_receipts_supplier').on(table.supplierId, table.receivedDate),
+}));
+
+export const goodsReceiptItems = pgTable('goods_receipt_items', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    receiptId: uuid('receipt_id').notNull().references(() => goodsReceipts.id, { onDelete: 'cascade' }),
+    purchaseOrderItemId: uuid('purchase_order_item_id').references(() => purchaseOrderItems.id, { onDelete: 'set null' }),
+    productId: uuid('product_id').notNull().references(() => products.id),
+    quantity: decimal('quantity', { precision: 12, scale: 3 }).notNull(),
+    unitCost: decimal('unit_cost', { precision: 12, scale: 2 }).notNull(),
+    batchNumber: varchar('batch_number', { length: 80 }),
+    lotNumber: varchar('lot_number', { length: 80 }),
+    expiryDate: date('expiry_date'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    receiptIdx: index('idx_goods_receipt_items_receipt').on(table.receiptId),
+    productIdx: index('idx_goods_receipt_items_product').on(table.productId),
+    quantityCheck: check('chk_goods_receipt_items_quantity', sql`${table.quantity} > 0`),
+}));
+
+/** Batch/lot level stock so expiry can be tracked and consumed FIFO. */
+export const productBatches = pgTable('product_batches', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    productId: uuid('product_id').notNull().references(() => products.id, { onDelete: 'cascade' }),
+    batchNumber: varchar('batch_number', { length: 80 }),
+    lotNumber: varchar('lot_number', { length: 80 }),
+    expiryDate: date('expiry_date'),
+    quantityReceived: decimal('quantity_received', { precision: 12, scale: 3 }).notNull(),
+    quantityRemaining: decimal('quantity_remaining', { precision: 12, scale: 3 }).notNull(),
+    unitCost: decimal('unit_cost', { precision: 12, scale: 2 }),
+    supplierId: uuid('supplier_id').references(() => suppliers.id, { onDelete: 'set null' }),
+    goodsReceiptItemId: uuid('goods_receipt_item_id').references(() => goodsReceiptItems.id, { onDelete: 'set null' }),
+    receivedAt: timestamp('received_at').defaultNow().notNull(),
+    /** active | depleted | expired | damaged | written_off */
+    status: varchar('status', { length: 20 }).default('active').notNull(),
+    notes: text('notes'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    productIdx: index('idx_product_batches_product').on(table.productId, table.status),
+    expiryIdx: index('idx_product_batches_expiry').on(table.expiryDate),
+    receiptItemIdx: index('idx_product_batches_receipt_item').on(table.goodsReceiptItemId),
+    statusCheck: check('chk_product_batches_status', sql`${table.status} IN ('active', 'depleted', 'expired', 'damaged', 'written_off')`),
+    remainingCheck: check('chk_product_batches_remaining', sql`${table.quantityRemaining} >= 0`),
+}));
+
+export const stockWriteOffs = pgTable('stock_write_offs', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    batchId: uuid('batch_id').references(() => productBatches.id, { onDelete: 'set null' }),
+    productId: uuid('product_id').notNull().references(() => products.id, { onDelete: 'cascade' }),
+    quantity: decimal('quantity', { precision: 12, scale: 3 }).notNull(),
+    /** expired | damaged | lost | other */
+    reason: varchar('reason', { length: 30 }).notNull(),
+    writeOffDate: date('write_off_date').notNull(),
+    notes: text('notes'),
+    performedById: uuid('performed_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    productIdx: index('idx_stock_write_offs_product').on(table.productId),
+    dateIdx: index('idx_stock_write_offs_date').on(table.writeOffDate),
+    reasonCheck: check('chk_stock_write_offs_reason', sql`${table.reason} IN ('expired', 'damaged', 'lost', 'other')`),
+    quantityCheck: check('chk_stock_write_offs_quantity', sql`${table.quantity} > 0`),
+}));
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   5. INVOICING — invoices, line items, payments, credit notes, refunds
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+export const invoices = pgTable('invoices', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    invoiceNumber: varchar('invoice_number', { length: 40 }).notNull().unique(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    visitId: uuid('visit_id').references(() => visits.id, { onDelete: 'set null' }),
+    policyId: uuid('policy_id').references(() => patientInsurancePolicies.id, { onDelete: 'set null' }),
+    /** draft | issued | partially_paid | paid | void */
+    status: varchar('status', { length: 25 }).default('draft').notNull(),
+    issueDate: date('issue_date').notNull(),
+    dueDate: date('due_date'),
+    subtotal: decimal('subtotal', { precision: 14, scale: 2 }).default('0').notNull(),
+    discountAmount: decimal('discount_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    discountPercent: decimal('discount_percent', { precision: 5, scale: 2 }).default('0').notNull(),
+    taxRate: decimal('tax_rate', { precision: 5, scale: 2 }).default('0').notNull(),
+    taxAmount: decimal('tax_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    totalAmount: decimal('total_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    insuranceShareAmount: decimal('insurance_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    patientShareAmount: decimal('patient_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    paidAmount: decimal('paid_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    refundedAmount: decimal('refunded_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    balanceAmount: decimal('balance_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    notes: text('notes'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    voidedAt: timestamp('voided_at'),
+    voidReason: text('void_reason'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    patientIdx: index('idx_invoices_patient').on(table.patientId, table.issueDate),
+    statusIdx: index('idx_invoices_status').on(table.status, table.issueDate),
+    visitIdx: index('idx_invoices_visit').on(table.visitId),
+    policyIdx: index('idx_invoices_policy').on(table.policyId),
+    statusCheck: check('chk_invoices_status', sql`${table.status} IN ('draft', 'issued', 'partially_paid', 'paid', 'void')`),
+    discountCheck: check('chk_invoices_discount_percent', sql`${table.discountPercent} >= 0 AND ${table.discountPercent} <= 100`),
+    taxRateCheck: check('chk_invoices_tax_rate', sql`${table.taxRate} >= 0 AND ${table.taxRate} <= 100`),
+}));
+
+export const invoiceItems = pgTable('invoice_items', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    invoiceId: uuid('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+    billingRecordId: uuid('billing_record_id').references(() => billingRecords.id, { onDelete: 'set null' }),
+    procedureCodeId: uuid('procedure_code_id').references(() => procedureCodes.id, { onDelete: 'set null' }),
+    description: varchar('description', { length: 500 }).notNull(),
+    quantity: decimal('quantity', { precision: 12, scale: 3 }).default('1').notNull(),
+    unitPrice: decimal('unit_price', { precision: 14, scale: 2 }).notNull(),
+    discountAmount: decimal('discount_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    taxRate: decimal('tax_rate', { precision: 5, scale: 2 }).default('0').notNull(),
+    lineTotal: decimal('line_total', { precision: 14, scale: 2 }).default('0').notNull(),
+    insuranceShareAmount: decimal('insurance_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    patientShareAmount: decimal('patient_share_amount', { precision: 14, scale: 2 }).default('0').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    invoiceIdx: index('idx_invoice_items_invoice').on(table.invoiceId),
+    billingIdx: index('idx_invoice_items_billing').on(table.billingRecordId),
+    quantityCheck: check('chk_invoice_items_quantity', sql`${table.quantity} > 0`),
+}));
+
+export const invoicePayments = pgTable('invoice_payments', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    invoiceId: uuid('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    /** cash | card | bank_transfer | online | insurance | other */
+    method: varchar('method', { length: 25 }).default('cash').notNull(),
+    reference: varchar('reference', { length: 120 }),
+    paidAt: timestamp('paid_at').defaultNow().notNull(),
+    notes: text('notes'),
+    recordedById: uuid('recorded_by_id').references(() => users.id),
+    cashbookEntryId: uuid('cashbook_entry_id').references(() => cashbookEntries.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    invoiceIdx: index('idx_invoice_payments_invoice').on(table.invoiceId),
+    paidAtIdx: index('idx_invoice_payments_paid_at').on(table.paidAt),
+    amountCheck: check('chk_invoice_payments_amount', sql`${table.amount} > 0`),
+    methodCheck: check('chk_invoice_payments_method', sql`${table.method} IN ('cash', 'card', 'bank_transfer', 'online', 'insurance', 'other')`),
+}));
+
+export const creditNotes = pgTable('credit_notes', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    creditNumber: varchar('credit_number', { length: 40 }).notNull().unique(),
+    invoiceId: uuid('invoice_id').notNull().references(() => invoices.id, { onDelete: 'cascade' }),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    reason: text('reason').notNull(),
+    /** issued | applied | void */
+    status: varchar('status', { length: 20 }).default('issued').notNull(),
+    issuedAt: timestamp('issued_at').defaultNow().notNull(),
+    appliedAt: timestamp('applied_at'),
+    createdById: uuid('created_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    invoiceIdx: index('idx_credit_notes_invoice').on(table.invoiceId),
+    patientIdx: index('idx_credit_notes_patient').on(table.patientId),
+    statusCheck: check('chk_credit_notes_status', sql`${table.status} IN ('issued', 'applied', 'void')`),
+    amountCheck: check('chk_credit_notes_amount', sql`${table.amount} > 0`),
+}));
+
+export const refunds = pgTable('refunds', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    refundNumber: varchar('refund_number', { length: 40 }).notNull().unique(),
+    invoiceId: uuid('invoice_id').references(() => invoices.id, { onDelete: 'set null' }),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    amount: decimal('amount', { precision: 14, scale: 2 }).notNull(),
+    method: varchar('method', { length: 25 }).default('cash').notNull(),
+    reason: text('reason').notNull(),
+    reference: varchar('reference', { length: 120 }),
+    refundedAt: timestamp('refunded_at').defaultNow().notNull(),
+    recordedById: uuid('recorded_by_id').references(() => users.id),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (table) => ({
+    invoiceIdx: index('idx_refunds_invoice').on(table.invoiceId),
+    patientIdx: index('idx_refunds_patient').on(table.patientId),
+    refundedAtIdx: index('idx_refunds_refunded_at').on(table.refundedAt),
+    amountCheck: check('chk_refunds_amount', sql`${table.amount} > 0`),
+    methodCheck: check('chk_refunds_method', sql`${table.method} IN ('cash', 'card', 'bank_transfer', 'online', 'insurance', 'other')`),
 }));
