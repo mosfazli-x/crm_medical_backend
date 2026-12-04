@@ -12,7 +12,7 @@ export interface NotificationEvent {
   key: string
   label: string
   description: string
-  category: 'auth' | 'patient' | 'appointment' | 'messaging' | 'followup' | 'broadcast'
+  category: 'auth' | 'patient' | 'appointment' | 'messaging' | 'followup' | 'broadcast' | 'finance'
   channels: ('sms' | 'telegram')[]
   /** If true, this event is critical and cannot be fully disabled (e.g. OTP) */
   critical?: boolean
@@ -41,6 +41,13 @@ export const NOTIFICATION_EVENTS: NotificationEvent[] = [
     key: 'patient_create',
     label: 'خوش‌آمدگویی بیمار جدید',
     description: 'ارسال پیام خوش‌آمدگویی هنگام ثبت بیمار جدید توسط پزشک',
+    category: 'patient',
+    channels: ['sms', 'telegram'],
+  },
+  {
+    key: 'critical_lab_result',
+    label: 'نتیجه آزمایش بحرانی',
+    description: 'هنگام ثبت نتیجه آزمایش بحرانی، به پزشک معالج هشدار فوری ارسال می‌شود',
     category: 'patient',
     channels: ['sms', 'telegram'],
   },
@@ -103,10 +110,19 @@ export const NOTIFICATION_EVENTS: NotificationEvent[] = [
   // ── Automated SMS Broadcasts ──
   {
     key: 'broadcast_sms',
-    label: 'پیامک گروهی خودکار',
-    description: 'ارسال پیامک گروهی به بیماران بر اساس برنامه‌دهی هفتگی',
+    label: 'پیامک تبلیغاتی خودکار',
+    description: 'ارسال پیامک تبلیغاتی به بیماران بر اساس برنامه‌بندی تعیین‌شده',
     category: 'broadcast',
     channels: ['sms'],
+  },
+
+  // ── Finance ──
+  {
+    key: 'budget_threshold',
+    label: 'هشدار بودجه',
+    description: 'هنگام رسیدن هزینه یک دسته به ۸۰٪ یا ۱۰۰٪ بودجه ماه ارسال می‌شود',
+    category: 'finance',
+    channels: ['sms', 'telegram'],
   },
 ]
 
@@ -117,6 +133,7 @@ export const NOTIFICATION_CATEGORIES = [
   { key: 'followup', label: 'یادآوری مراجعه', icon: 'mdi-calendar-sync', color: 'teal' },
   { key: 'messaging', label: 'پیام‌رسانی', icon: 'mdi-message-text', color: 'purple' },
   { key: 'broadcast', label: 'پیامک گروهی', icon: 'mdi-cellphone-sms', color: 'indigo' },
+  { key: 'finance', label: 'مالی', icon: 'mdi-wallet-outline', color: 'emerald' },
 ] as const
 
 export function getSettingKeyForEvent(eventKey: string, channel: 'sms' | 'telegram'): string {

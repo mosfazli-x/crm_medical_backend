@@ -1,5 +1,6 @@
 export { authenticate } from './auth.middleware'
 export { requireRole } from './role.middleware'
+export { requirePermission } from './permission.middleware'
 export { errorHandler } from './error.middleware'
 export {
   rateLimit,

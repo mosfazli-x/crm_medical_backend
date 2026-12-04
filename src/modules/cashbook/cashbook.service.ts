@@ -23,6 +23,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { isUniqueViolation } from '../../shared/utils'
 import { CashbookAccessService } from './cashbook-access.service'
 import { cashbookReceiptStorage } from './cashbook-receipt.service'
+import { notifyBudgetThreshold } from './budget-alert.service'
 import type {
   CashbookAccountDto,
   CashbookBudgetDto,
@@ -357,6 +358,16 @@ export class CashbookService {
         })
         .returning({ id: cashbookEntries.id })
 
+      await notifyBudgetThreshold(this.db, {
+        ownerId,
+        categoryId: category.id,
+        categoryName: category.name,
+        categoryKind: category.kind,
+        entryDate: dto.entryDate,
+        amountRial: dto.amountRial,
+        excludeEntryId: entry!.id,
+      })
+
       return this.loadEntry(entry!.id, ownerId)
     } catch (error) {
       if (isUniqueViolation(error)) throw new ConflictError('Cashbook entry could not be created')
@@ -402,6 +413,17 @@ export class CashbookService {
       if (latest.status === 'voided') throw new ValidationError('Voided entries cannot be edited')
       throw new NotFoundError('Cashbook entry')
     }
+
+    await notifyBudgetThreshold(this.db, {
+      ownerId,
+      categoryId: category.id,
+      categoryName: category.name,
+      categoryKind: category.kind,
+      entryDate: dto.entryDate ?? current.entryDate,
+      amountRial: dto.amountRial ?? BigInt(current.amountRial),
+      excludeEntryId: id,
+    })
+
     return this.loadEntry(id, ownerId)
   }
 

@@ -9,9 +9,15 @@ export async function userRoutes(fastify: FastifyInstance) {
 
   fastify.get('/', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.findAll(req, rep))
 
+  fastify.post('/', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.create(req, rep))
+
+  fastify.get('/permissions', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.permissionCatalog(req, rep))
+
   fastify.get('/doctors', { preHandler: authenticate }, (req, rep) => controller.findDoctors(req, rep))
 
   fastify.get<{ Params: { id: string } }>('/:id', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.findById(req, rep))
+
+  fastify.put<{ Params: { id: string } }>('/:id/permissions', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.updatePermissions(req, rep))
 
   fastify.post<{ Params: { id: string } }>('/approve/:id', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.approve(req, rep))
 

@@ -49,6 +49,15 @@ export class LabResultsController {
     return reply.send({ success: true, message: 'نتیجه آزمایش حذف شد' })
   }
 
+  async acknowledge(
+    request: FastifyRequest<{ Params: { id: string } }>,
+    reply: FastifyReply
+  ) {
+    const { id } = request.params
+    const data = await this.service.acknowledge(id, request.user.id)
+    return reply.send({ success: true, data, message: 'Critical result acknowledged' })
+  }
+
   async getTrend(
     request: FastifyRequest<{ Params: { patientId: string }; Querystring: { testName: string } }>,
     reply: FastifyReply

@@ -1,0 +1,571 @@
+{
+  "info": {
+    "_postman_id": "8f4b1e2c-6a7d-4c3e-9b0a-1d2f3e4a5b6c",
+    "name": "CRM Finance - SMS Registration",
+    "description": "End-to-end example of registering a device and a bank source for the finance SMS pipeline, then ingesting a bank SMS.\n\nHow to use:\n1. Set `baseUrl` (default http://localhost:3101; use your PC LAN IP when sending from a phone).\n2. Run the 'Account & session' folder to obtain a JWT and a cashbook account id.\n3. Run 'Finance SMS registration' to create the ingest token and bank source. Copy `ingestToken` from the token request response.\n4. Run 'Ingest & verify' with the `X-Ingest-Token` header (device auth, not JWT).\n\nDocs: backend/FINANCE_SMS_DEVICE_SETUP.md",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "1. Account & session",
+      "item": [
+        {
+          "name": "Register user (optional)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"09120000000\",\n  \"fullName\": \"Finance Admin\",\n  \"role\": \"admin_doctor\",\n  \"organizationName\": \"Demo Clinic\",\n  \"password\": \"Str0ngPass!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/register",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "register"
+              ]
+            },
+            "description": "Creates a doctor/admin account. Skip if you already have one. The returned token is stored in `authToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Registration succeeded', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.token) pm.collectionVariables.set('authToken', json.token);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Login",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"phone\": \"09120000000\",\n  \"password\": \"Str0ngPass!\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/auth/login",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "auth",
+                "login"
+              ]
+            },
+            "description": "Returns a JWT used by all JWT-protected finance endpoints. Saved to `authToken`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Login succeeded', () => pm.response.to.have.status(200));",
+                  "const json = pm.response.json();",
+                  "if (json.token) pm.collectionVariables.set('authToken', json.token);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List cashbook accounts",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/cashbook/accounts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "cashbook",
+                "accounts"
+              ]
+            },
+            "description": "Finds an existing account id. If none exist, run 'Create cashbook account'. The first id is stored in `accountId` when empty."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Accounts loaded', () => pm.response.to.have.status(200));",
+                  "const list = pm.response.json().data || [];",
+                  "if (!pm.collectionVariables.get('accountId') && list[0] && list[0].id) {",
+                  "  pm.collectionVariables.set('accountId', list[0].id);",
+                  "}"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Create cashbook account",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"name\": \"Melli cashbook account\",\n  \"type\": \"bank\",\n  \"openingBalanceRial\": \"0\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/cashbook/accounts",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "cashbook",
+                "accounts"
+              ]
+            },
+            "description": "Optional. Creates the ledger account that the SMS source posts into. The new id is stored in `accountId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Account created', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.data && json.data.id) pm.collectionVariables.set('accountId', json.data.id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "2. Finance SMS registration",
+      "item": [
+        {
+          "name": "Register SMS device (create ingest token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"label\": \"Postman test device\",\n  \"platform\": \"web\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/tokens",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "tokens"
+              ]
+            },
+            "description": "Registers the device and returns the `bsi_...` token exactly once. It is stored in `ingestToken`; only a hash is kept server-side. Treat it as a password."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Device registered', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.data && json.data.token) pm.collectionVariables.set('ingestToken', json.data.token);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Register bank source",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"label\": \"Melli - clinic\",\n  \"bankCode\": \"melli\",\n  \"channel\": \"sms\",\n  \"senderPatterns\": [\n    \"BankMelli\",\n    \"Melli\"\n  ],\n  \"cardLast4\": \"1234\",\n  \"accountId\": \"{{accountId}}\",\n  \"autoPost\": true,\n  \"isActive\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "sources"
+              ]
+            },
+            "description": "Maps a bank (and optional card last 4 / sender patterns) to the cashbook account. `accountId` must be a valid account id from the previous folder. The new source id is stored in `sourceId`."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Source registered', () => pm.response.to.have.status(201));",
+                  "const json = pm.response.json();",
+                  "if (json.data && json.data.id) pm.collectionVariables.set('sourceId', json.data.id);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List devices",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/tokens",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "tokens"
+              ]
+            },
+            "description": "Confirms the device is registered. The plaintext token is not returned here, only its prefix."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Devices loaded', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List sources",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "sources"
+              ]
+            },
+            "description": "Confirms the bank source is registered and active."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Sources loaded', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "3. Ingest & verify",
+      "item": [
+        {
+          "name": "Ingest bank SMS (device token)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              },
+              {
+                "key": "X-Ingest-Token",
+                "value": "{{ingestToken}}",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"messages\": [\n    {\n      \"clientId\": \"{{messageClientId}}\",\n      \"sender\": \"BankMelli\",\n      \"text\": \"بانک ملی ایران\\nواریز به حساب شما\\nمبلغ: 5,000,000 ریال\\nموجودی: 12,450,000 ریال\\nشماره پیگیری: 123456\",\n      \"receivedAt\": \"2026-11-22T09:30:00+03:30\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/sms",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "sms"
+              ]
+            },
+            "description": "Device-to-server call. Authenticated with `X-Ingest-Token`, never a JWT. 1-50 messages per request. Posts to the cashbook when confidence is high and the source has auto-post enabled; otherwise queues for review."
+          },
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.collectionVariables.set('messageClientId', String(Date.now()));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('SMS accepted', () => pm.response.to.have.status(200));",
+                  "const result = (pm.response.json().data || [])[0] || {};",
+                  "pm.test('Message processed', () => pm.expect(['posted', 'review', 'duplicate']).to.include(result.status));",
+                  "console.log('status:', result.status, 'reason:', result.reason, 'entryId:', result.entryId);"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "List ingested messages",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/messages?limit=25",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "messages"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "25"
+                }
+              ]
+            },
+            "description": "Review inbox. Add `?status=review` to see only messages that need manual approval."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Messages loaded', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Approve review message",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json",
+                "type": "text"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"kind\": \"income\",\n  \"amountRial\": \"5000000\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/messages/{{messageId}}/approve",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "messages",
+                "{{messageId}}",
+                "approve"
+              ]
+            },
+            "description": "Example-only: replace `messageId` with an id from the list above. Required when a message lands in `review` (no_source, low_confidence, auto_post_disabled, etc.)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Message approved', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        },
+        {
+          "name": "Ingest stats",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/stats",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "stats"
+              ]
+            },
+            "description": "Aggregate counters for the SMS pipeline (posted, review, duplicate, ignored, failed)."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('Stats loaded', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3101"
+    },
+    {
+      "key": "authToken",
+      "value": ""
+    },
+    {
+      "key": "ingestToken",
+      "value": ""
+    },
+    {
+      "key": "accountId",
+      "value": ""
+    },
+    {
+      "key": "sourceId",
+      "value": ""
+    },
+    {
+      "key": "messageId",
+      "value": ""
+    },
+    {
+      "key": "messageClientId",
+      "value": ""
+    }
+  ]
+}

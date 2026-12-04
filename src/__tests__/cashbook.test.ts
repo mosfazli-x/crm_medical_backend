@@ -345,6 +345,24 @@ describe('Cashbook API', () => {
     expect(summaryData.totals.netRial).toBe('700')
     expect(summaryData.totals.entryCount).toBe(3)
     expect(summaryData.budgets.find((item) => item.categoryId === expenseCategoryId)?.spentRial).toBe('1300')
+
+    // Crossing a budget threshold must not block or alter the entry write.
+    // This also guards the month bounds: September has 30 days, so an alert
+    // query that assumes "-31" would fail here.
+    const budgetId = (budget.body.data as CashbookData).id
+    await createEntry('expense', `Budget crossing ${suffix}`, '3000')
+
+    const crossing = await api.get('/api/cashbook/budgets/2026-09', doctorToken)
+    const crossingBudget = (crossing.body.data as Array<CashbookData & { spentRial: string }>)
+      .find((item) => item.id === budgetId)
+    expect(crossingBudget?.spentRial).toBe('4300')
+
+    await createEntry('expense', `Budget consumed ${suffix}`, '700')
+
+    const consumed = await api.get('/api/cashbook/budgets/2026-09', doctorToken)
+    const consumedBudget = (consumed.body.data as Array<CashbookData & { remainingRial: string }>)
+      .find((item) => item.id === budgetId)
+    expect(consumedBudget?.remainingRial).toBe('0')
   })
 
   it('exports authenticated CSV data', async () => {

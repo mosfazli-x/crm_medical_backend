@@ -4,6 +4,7 @@ import {
   users,
   smsBroadcasts,
   smsBroadcastLogs,
+  clinicSettings,
 } from '../../db/schema'
 import {
   eq,
@@ -18,15 +19,18 @@ import {
 import { NotFoundError, ConflictError, ValidationError } from '../../shared/errors'
 import { smsService, notificationService } from '../../shared/services'
 import { normalizeMobile } from '../../shared/services/sms.service'
+import { estimateSmsSegments, isUnicodeSms } from './sms-segments'
 import type {
   CreateSmsBroadcastDto,
   UpdateSmsBroadcastDto,
+  PreviewSmsBroadcastDto,
   ListSmsBroadcastsQueryDto,
   SmsBroadcastRow,
   SmsBroadcastLogRow,
   SmsBroadcastRunResult,
   SmsBroadcastRunStats,
   SmsBroadcastSummary,
+  SmsBroadcastPreview,
 } from './sms-broadcast.schema'
 
 /**
@@ -263,6 +267,52 @@ export class SmsBroadcastService {
 
     await this.db.delete(smsBroadcasts).where(eq(smsBroadcasts.id, id))
     return { id }
+  }
+
+  /**
+   * Estimate recipients, billed segments and cost for a broadcast that has not
+   * been saved yet. Read-only: nothing is persisted and nothing is sent.
+   */
+  async preview(dto: PreviewSmsBroadcastDto): Promise<SmsBroadcastPreview> {
+    const patientsToNotify = await this.getMatchingPatients({
+      targetType: dto.targetType,
+      targetPatientIds: dto.targetType === 'specific' ? dto.targetPatientIds : null,
+    })
+
+    let smsCount = 0
+    let maxSegmentsPerRecipient = 0
+    for (const patient of patientsToNotify) {
+      const segments = estimateSmsSegments(this.interpolateMessage(dto.message, patient))
+      smsCount += segments
+      if (segments > maxSegmentsPerRecipient) maxSegmentsPerRecipient = segments
+    }
+
+    const unitCostRial = await this.getUnitCostRial()
+    const credit = await smsService.getCredit()
+    const creditRemaining = credit?.remaining ?? null
+
+    return {
+      recipientCount: patientsToNotify.length,
+      smsCount,
+      maxSegmentsPerRecipient: maxSegmentsPerRecipient || 1,
+      unicode: isUnicodeSms(dto.message),
+      unitCostRial,
+      estimatedCostRial: (BigInt(smsCount) * BigInt(unitCostRial)).toString(),
+      creditRemaining,
+      creditSufficient: creditRemaining === null ? null : smsCount <= creditRemaining,
+    }
+  }
+
+  /** Price of one SMS segment in rial, from clinic settings (0 when unset). */
+  private async getUnitCostRial(): Promise<number> {
+    const [row] = await this.db
+      .select({ value: clinicSettings.value })
+      .from(clinicSettings)
+      .where(eq(clinicSettings.key, 'sms_unit_cost_rial'))
+      .limit(1)
+
+    const parsed = Number(row?.value)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0
   }
 
   /**

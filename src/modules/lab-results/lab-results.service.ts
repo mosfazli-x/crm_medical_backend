@@ -1,7 +1,9 @@
 import type { DB } from '../../db/client'
-import { patients, labResults } from '../../db/schema'
-import { eq, and, desc, sql } from 'drizzle-orm'
-import { NotFoundError } from '../../shared/errors'
+import { patients, labResults, labOrders, users, visits } from '../../db/schema'
+import { eq, and, desc, isNotNull, sql } from 'drizzle-orm'
+import { NotFoundError, ValidationError } from '../../shared/errors'
+import { notificationService } from '../../shared/services'
+import { shouldEscalateCriticalResult } from './critical-results'
 import type { CreateLabResultDto, UpdateLabResultDto } from './lab-results.schema'
 
 export class LabResultsService {
@@ -48,6 +50,7 @@ export class LabResultsService {
         referenceRangeLow: dto.reference_range_low || null,
         referenceRangeHigh: dto.reference_range_high || null,
         isAbnormal: dto.is_abnormal || null,
+        isCritical: dto.is_critical ?? false,
         reportType: dto.report_type || 'simple',
         reportData: dto.report_data || null,
         performedDate: new Date(dto.performed_date),
@@ -55,10 +58,13 @@ export class LabResultsService {
         notes: dto.notes || null,
       })
       .returning()
+
+    await this.escalateIfNeeded(null, result)
     return result
   }
 
   async update(id: string, dto: UpdateLabResultDto) {
+    const before = await this.getById(id)
     const updateData: Record<string, unknown> = {}
 
     if (dto.category !== undefined) updateData.category = dto.category
@@ -68,6 +74,7 @@ export class LabResultsService {
     if (dto.reference_range_low !== undefined) updateData.referenceRangeLow = dto.reference_range_low
     if (dto.reference_range_high !== undefined) updateData.referenceRangeHigh = dto.reference_range_high
     if (dto.is_abnormal !== undefined) updateData.isAbnormal = dto.is_abnormal
+    if (dto.is_critical !== undefined) updateData.isCritical = dto.is_critical
     if (dto.report_type !== undefined) updateData.reportType = dto.report_type
     if (dto.report_data !== undefined) updateData.reportData = dto.report_data
     if (dto.notes !== undefined) updateData.notes = dto.notes
@@ -83,7 +90,108 @@ export class LabResultsService {
       .returning()
 
     if (!updated) throw new NotFoundError('Lab result')
+    await this.escalateIfNeeded(before, updated)
     return updated
+  }
+
+  /**
+   * Records that a clinician has seen a critical result. Idempotent: a second
+   * acknowledgment keeps the original timestamp and author.
+   */
+  async acknowledge(id: string, userId: string) {
+    const current = await this.getById(id)
+    if (!current.isCritical) {
+      throw new ValidationError('Only critical results need acknowledgment')
+    }
+    if (current.criticalAcknowledgedAt) return current
+
+    const [updated] = await this.db
+      .update(labResults)
+      .set({
+        criticalAcknowledgedAt: new Date(),
+        criticalAcknowledgedBy: userId,
+      })
+      .where(eq(labResults.id, id))
+      .returning()
+
+    if (!updated) throw new NotFoundError('Lab result')
+    return updated
+  }
+
+  /**
+   * Pages the treating doctor when a result becomes critical. Best-effort: a
+   * failed notification must never fail the lab write that triggered it.
+   */
+  private async escalateIfNeeded(
+    before: { isCritical: boolean; criticalAcknowledgedAt: Date | null } | null,
+    result: typeof labResults.$inferSelect,
+  ) {
+    if (!shouldEscalateCriticalResult(before, result)) return
+
+    try {
+      const recipients = await this.escalationRecipients(result)
+      if (!recipients.length) return
+
+      const [patient] = await this.db
+        .select({ firstName: patients.firstName, lastName: patients.lastName })
+        .from(patients)
+        .where(eq(patients.id, result.patientId))
+        .limit(1)
+
+      const patientName = [patient?.firstName, patient?.lastName].filter(Boolean).join(' ') || '—'
+      const measured = [result.value, result.unit].filter(Boolean).join(' ')
+      const text = `نتیجه بحرانی: آزمایش «${result.testName}» برای بیمار ${patientName}${measured ? ` (${measured})` : ''} ثبت شد و نیازمند بررسی فوری است.`
+
+      for (const recipientId of recipients) {
+        await notificationService.notifyByUser(recipientId, text, 'critical_lab_result')
+      }
+    } catch (error) {
+      console.error('Failed to escalate critical lab result:', error)
+    }
+  }
+
+  /**
+   * Who should be paged for a critical result: the ordering doctor, the doctor
+   * who validated it, the doctor from the patient's most recent visit, or the
+   * clinic managers when none of those exist.
+   */
+  private async escalationRecipients(result: {
+    patientId: string
+    labOrderId: string | null
+    validatedById: string | null
+  }): Promise<string[]> {
+    const ids = new Set<string>()
+
+    if (result.labOrderId) {
+      const [order] = await this.db
+        .select({ doctorId: labOrders.doctorId })
+        .from(labOrders)
+        .where(eq(labOrders.id, result.labOrderId))
+        .limit(1)
+      if (order?.doctorId) ids.add(order.doctorId)
+    }
+
+    if (result.validatedById) ids.add(result.validatedById)
+
+    if (ids.size === 0) {
+      const [lastVisit] = await this.db
+        .select({ doctorId: visits.doctorId })
+        .from(visits)
+        .where(and(eq(visits.patientId, result.patientId), isNotNull(visits.doctorId)))
+        .orderBy(desc(visits.visitDate))
+        .limit(1)
+      if (lastVisit?.doctorId) ids.add(lastVisit.doctorId)
+    }
+
+    if (ids.size === 0) {
+      const admins = await this.db
+        .select({ id: users.id })
+        .from(users)
+        .where(and(eq(users.role, 'admin_doctor'), eq(users.status, 'approved')))
+      for (const admin of admins) ids.add(admin.id)
+    }
+
+    return [...ids]
   }
 
   async delete(id: string) {

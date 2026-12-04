@@ -5,6 +5,7 @@ import type { JwtPayload } from '../../shared/types'
 import { env } from '../../config/env'
 import { getDb } from '../../db/client'
 import { LoginHistoryService } from '../login-history/login-history.service'
+import { resolvePermissions } from '../../shared/permissions'
 
 let _loginHistoryService: LoginHistoryService | null = null
 function getLoginHistoryService(): LoginHistoryService {
@@ -55,6 +56,7 @@ export class AuthController {
         patientId: user.patientId,
         requiresPasswordChange: user.requiresPasswordChange,
         showActiveBookings: user.showActiveBookings,
+        permissions: resolvePermissions(user.role, user.permissionOverrides),
       },
     })
   }
@@ -100,7 +102,10 @@ export class AuthController {
 
     return reply.send({
       success: true,
-      user,
+      user: {
+        ...user,
+        permissions: resolvePermissions(user.role, user.permissionOverrides),
+      },
     })
   }
 

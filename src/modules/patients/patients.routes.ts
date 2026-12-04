@@ -5,7 +5,7 @@ import { PatientProfileController } from './patient-profile.controller'
 import { PatientProfileService } from './patient-profile.service'
 import { PatientTimelineService } from './patient-timeline.service'
 import { buildFullRecordHtml } from './patient-record.template'
-import { authenticate, requireRole } from '../../shared/middleware'
+import { authenticate, requirePermission, requireRole } from '../../shared/middleware'
 
 export async function patientRoutes(fastify: FastifyInstance) {
   const service = new PatientService(fastify.db)
@@ -14,41 +14,43 @@ export async function patientRoutes(fastify: FastifyInstance) {
   const profileController = new PatientProfileController(profileService)
   const timelineService = new PatientTimelineService(fastify.db)
 
-  fastify.post('/register', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.create(req, rep))
+  fastify.post('/register', { preHandler: requirePermission('patients.create') }, (req, rep) => controller.create(req, rep))
 
-  fastify.get('/', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.findAll(req, rep))
+  fastify.get('/', { preHandler: requirePermission('patients.view') }, (req, rep) => controller.findAll(req, rep))
 
-  fastify.get('/search', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.search(req, rep))
+  fastify.get('/search', { preHandler: requirePermission('patients.view') }, (req, rep) => controller.search(req, rep))
 
-  fastify.get<{ Params: { id: string } }>('/:id', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.findById(req, rep))
+  fastify.get<{ Params: { id: string } }>('/:id/basic', { preHandler: requirePermission('patients.view') }, (req, rep) => controller.findBasic(req, rep))
 
-  fastify.put<{ Params: { id: string } }>('/:id', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.update(req, rep))
+  fastify.get<{ Params: { id: string } }>('/:id', { preHandler: requirePermission('patients.clinical') }, (req, rep) => controller.findById(req, rep))
+
+  fastify.put<{ Params: { id: string } }>('/:id', { preHandler: requirePermission('patients.edit') }, (req, rep) => controller.update(req, rep))
 
   fastify.post('/send-sms', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.sendSms(req, rep))
 
-  fastify.delete<{ Params: { id: string } }>('/:id', { preHandler: requireRole('admin_doctor', 'doctor') }, (req, rep) => controller.delete(req, rep))
+  fastify.delete<{ Params: { id: string } }>('/:id', { preHandler: requirePermission('patients.delete') }, (req, rep) => controller.delete(req, rep))
 
   fastify.delete<{ Params: { patientId: string; attachmentId: string } }>(
     '/:patientId/attachments/:attachmentId',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.attachments') },
     (req, rep) => controller.deleteAttachment(req, rep)
   )
 
   fastify.get<{ Params: { patientId: string } }>(
     '/:patientId/attachments',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.attachments') },
     (req, rep) => controller.listAttachments(req, rep)
   )
 
   fastify.post<{ Params: { patientId: string } }>(
     '/:patientId/attachments',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.attachments') },
     (req, rep) => controller.uploadAttachment(req, rep)
   )
 
   fastify.get<{ Params: { patientId: string; attachmentId: string }; Querystring: { download?: string } }>(
     '/:patientId/attachments/:attachmentId/download',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.attachments') },
     (req, rep) => controller.getDownloadUrl(req, rep)
   )
 
@@ -66,13 +68,13 @@ export async function patientRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/:id/profile',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     (req, rep) => profileController.getProfile(req, rep)
   )
 
   fastify.get<{ Params: { id: string }; Querystring: { from?: string; to?: string; types?: string } }>(
     '/:id/timeline',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     async (req, rep) => {
       const { id } = req.params
       const types = req.query.types ? req.query.types.split(',') : undefined
@@ -87,7 +89,7 @@ export async function patientRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { id: string } }>(
     '/:id/full-record',
-    { preHandler: requireRole('admin_doctor', 'doctor') },
+    { preHandler: requirePermission('patients.clinical') },
     async (req, rep) => {
       const { id } = req.params
       const data = await profileService.getPatientProfile(id)
@@ -103,7 +105,7 @@ export async function patientRoutes(fastify: FastifyInstance) {
 
   fastify.get<{ Params: { attachmentId: string } }>(
     '/files/:attachmentId',
-    { preHandler: authenticate },
+    { preHandler: requirePermission('patients.attachments') },
     (req, rep) => controller.serveFile(req, rep)
   )
 }

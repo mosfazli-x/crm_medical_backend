@@ -13,6 +13,12 @@ export async function smsBroadcastRoutes(fastify: FastifyInstance) {
     (req, rep) => controller.create(req, rep)
   )
 
+  fastify.post(
+    '/preview',
+    { preHandler: [authenticate, requireRole('admin_doctor', 'doctor')] },
+    (req, rep) => controller.preview(req, rep)
+  )
+
   fastify.get(
     '/',
     { preHandler: [authenticate, requireRole('admin_doctor', 'doctor')] },

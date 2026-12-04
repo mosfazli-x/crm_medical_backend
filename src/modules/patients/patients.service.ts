@@ -231,6 +231,24 @@ export class PatientService {
     }
   }
 
+  /**
+   * Demographics-only view used by staff who may register or maintain patient
+   * contact details without access to clinical records.
+   */
+  async findByIdBasic(id: string) {
+    const [patient] = await this.db
+      .select({
+        ...PATIENT_LIST_SELECT,
+        address: patients.address,
+      })
+      .from(patients)
+      .where(and(eq(patients.id, id), eq(patients.isDeleted, false)))
+      .limit(1)
+
+    if (!patient) throw new NotFoundError('Patient')
+    return patient
+  }
+
   async list(dto: ListPatientsDto) {
     const conditions: any[] = [eq(patients.isDeleted, false)]
 

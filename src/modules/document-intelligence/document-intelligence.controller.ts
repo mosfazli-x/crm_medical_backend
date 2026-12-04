@@ -15,6 +15,8 @@ type PatientParams = {
 type OverviewQuery = {
   search?: string
   status?: string
+  page?: string
+  limit?: string
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -37,9 +39,18 @@ export class DocumentIntelligenceController {
     request: FastifyRequest<{ Querystring: OverviewQuery }>,
     reply: FastifyReply,
   ) {
+    const parsedPage = Number(request.query?.page)
+    const parsedLimit = Number(request.query?.limit)
+    const page = Number.isFinite(parsedPage) && parsedPage >= 1 ? Math.floor(parsedPage) : undefined
+    const limit = Number.isFinite(parsedLimit) && parsedLimit >= 1
+      ? Math.min(Math.floor(parsedLimit), 100)
+      : undefined
+
     const data = await this.service.getOverview({
       search: request.query?.search,
       status: request.query?.status,
+      page,
+      limit,
     })
     return reply.status(200).send({ success: true, data })
   }
