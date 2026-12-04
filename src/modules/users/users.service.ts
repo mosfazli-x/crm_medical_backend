@@ -12,6 +12,14 @@ import type {
 } from './users.schema'
 import { toPermissionOverrides } from './users.schema'
 import bcrypt from 'bcrypt'
+import { fileService } from '../../shared/services/file.service'
+import { env } from '../../config/env'
+import {
+  MAX_AVATAR_BYTES,
+  detectAvatarMime,
+  photoDisplayUrl,
+  photoStorageKey,
+} from '../../shared/utils/photo'
 
 export class UserService {
   constructor(private db: DB) {}
@@ -320,6 +328,100 @@ export class UserService {
         eq(users.status, 'approved'),
       ))
       .orderBy(users.fullName)
+  }
+
+  /* ───────────────────────────── Profile picture ───────────────────────────── */
+
+  /**
+   * Stores a new avatar for a staff account and returns its display URL.
+   * The previous file is deleted so storage never accumulates orphans.
+   */
+  async savePhoto(userId: string, originalName: string, buffer: Buffer): Promise<{ photoUrl: string }> {
+    const user = await this.getPhotoAccount(userId)
+
+    if (buffer.length === 0) {
+      throw new ValidationError('The uploaded file is empty')
+    }
+
+    if (buffer.length > MAX_AVATAR_BYTES) {
+      throw new ValidationError('Profile pictures must be 5 MB or smaller')
+    }
+
+    const mimeType = detectAvatarMime(buffer)
+    if (!mimeType) {
+      throw new ValidationError('Only JPEG, PNG or WebP images are supported')
+    }
+
+    if (!fileService.getAllowedMimeTypes().includes(mimeType)) {
+      // The server's allow-list can be narrowed by configuration.
+      throw new ValidationError(`Image format ${mimeType} is not enabled on this server`)
+    }
+
+    const metadata = await fileService.saveFile(
+      `users/${userId}`,
+      'avatar',
+      originalName || 'avatar.jpg',
+      buffer,
+    )
+
+    await this.db
+      .update(users)
+      .set({ photoUrl: metadata.publicPath, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+
+    if (user.photoUrl && user.photoUrl !== metadata.publicPath) {
+      await this.deleteStoredPhoto(user.photoUrl)
+    }
+
+    return { photoUrl: photoDisplayUrl(userId, metadata.publicPath)! }
+  }
+
+  /** Clears the avatar and removes the stored file. */
+  async removePhoto(userId: string): Promise<{ photoUrl: null }> {
+    const user = await this.getPhotoAccount(userId)
+
+    await this.db
+      .update(users)
+      .set({ photoUrl: null, updatedAt: new Date() })
+      .where(eq(users.id, userId))
+
+    if (user.photoUrl) {
+      await this.deleteStoredPhoto(user.photoUrl)
+    }
+
+    return { photoUrl: null }
+  }
+
+  /** Resolves the stored avatar key for the photo endpoint. */
+  async getPhotoRecord(userId: string) {
+    const [user] = await this.db
+      .select({ id: users.id, role: users.role, photoUrl: users.photoUrl })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1)
+
+    if (!user) throw new NotFoundError('User')
+    return user
+  }
+
+  /**
+   * Patients authenticate through the portal and have no staff avatar; only
+   * non-patient accounts can own a profile picture.
+   */
+  private async getPhotoAccount(userId: string) {
+    const user = await this.getPhotoRecord(userId)
+
+    if (user.role === 'patient') {
+      throw new ValidationError('Profile pictures are available for staff accounts only')
+    }
+
+    return user
+  }
+
+  private async deleteStoredPhoto(storedPath: string) {
+    const key = photoStorageKey(storedPath)
+    const target = env.STORAGE_DRIVER === 's3' ? key : fileService.getAbsolutePath(key)
+    await fileService.deleteFile(target)
   }
 
   async getNotificationPrefs(userId: string) {

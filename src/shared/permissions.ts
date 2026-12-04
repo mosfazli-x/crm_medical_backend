@@ -21,6 +21,14 @@ export const PERMISSION_KEYS = [
   'tasks.manage',
   'documentIntelligence.view',
   'documentIntelligence.manage',
+  'reception.view',
+  'reception.manage',
+  'insurance.view',
+  'insurance.manage',
+  'procurement.view',
+  'procurement.manage',
+  'invoicing.view',
+  'invoicing.manage',
 ] as const
 
 export type Permission = (typeof PERMISSION_KEYS)[number]
@@ -55,6 +63,22 @@ export const PERMISSION_GROUPS = [
       'documentIntelligence.manage',
     ] as Permission[],
   },
+  {
+    key: 'reception',
+    permissions: ['reception.view', 'reception.manage'] as Permission[],
+  },
+  {
+    key: 'insurance',
+    permissions: ['insurance.view', 'insurance.manage'] as Permission[],
+  },
+  {
+    key: 'procurement',
+    permissions: ['procurement.view', 'procurement.manage'] as Permission[],
+  },
+  {
+    key: 'invoicing',
+    permissions: ['invoicing.view', 'invoicing.manage'] as Permission[],
+  },
 ] as const
 
 /**
@@ -76,6 +100,13 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'tasks.update',
     'documentIntelligence.view',
     'documentIntelligence.manage',
+    'reception.view',
+    'reception.manage',
+    'insurance.view',
+    'insurance.manage',
+    'procurement.view',
+    'invoicing.view',
+    'invoicing.manage',
   ],
   receptionist: [
     'patients.view',
@@ -90,10 +121,16 @@ export const ROLE_PERMISSIONS: Record<string, Permission[]> = {
     'tasks.manage',
     'documentIntelligence.view',
     'documentIntelligence.manage',
+    'reception.view',
+    'reception.manage',
+    'insurance.view',
+    'insurance.manage',
+    'invoicing.view',
+    'invoicing.manage',
   ],
-  clinic_staff: ['tasks.view', 'tasks.update'],
+  clinic_staff: ['tasks.view', 'tasks.update', 'reception.view'],
   lab: ['tasks.view', 'tasks.update'],
-  pharmacy: ['tasks.view', 'tasks.update'],
+  pharmacy: ['tasks.view', 'tasks.update', 'procurement.view', 'procurement.manage'],
   patient: [],
 }
 

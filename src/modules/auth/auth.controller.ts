@@ -6,6 +6,7 @@ import { env } from '../../config/env'
 import { getDb } from '../../db/client'
 import { LoginHistoryService } from '../login-history/login-history.service'
 import { resolvePermissions } from '../../shared/permissions'
+import { photoDisplayUrl } from '../../shared/utils/photo'
 
 let _loginHistoryService: LoginHistoryService | null = null
 function getLoginHistoryService(): LoginHistoryService {
@@ -56,6 +57,7 @@ export class AuthController {
         patientId: user.patientId,
         requiresPasswordChange: user.requiresPasswordChange,
         showActiveBookings: user.showActiveBookings,
+        photoUrl: photoDisplayUrl(user.id, user.photoUrl),
         permissions: resolvePermissions(user.role, user.permissionOverrides),
       },
     })
@@ -104,6 +106,7 @@ export class AuthController {
       success: true,
       user: {
         ...user,
+        photoUrl: photoDisplayUrl(user.id, user.photoUrl),
         permissions: resolvePermissions(user.role, user.permissionOverrides),
       },
     })
@@ -138,8 +141,8 @@ export class AuthController {
 
     return reply.send({
       success: true,
-      message: 'پروفایل با موفقیت به‌روزرسانی شد.',
-      user,
+      message: 'مشخصات با موفقیت به‌روزرسانی شد.',
+      user: { ...user, photoUrl: photoDisplayUrl(user.id, user.photoUrl) },
     })
   }
 

@@ -7,6 +7,10 @@ import {
   UpdateNotificationPrefsSchema,
   UpdateUserPermissionsSchema,
 } from './users.schema'
+import { NotFoundError, ValidationError } from '../../shared/errors'
+import { fileService } from '../../shared/services/file.service'
+import { env } from '../../config/env'
+import { photoContentType, photoStorageKey } from '../../shared/utils/photo'
 
 export class UserController {
   constructor(private userService: UserService) {}
@@ -138,5 +142,90 @@ export class UserController {
       message: 'Notification preferences updated successfully',
       data,
     })
+  }
+
+  /* ───────────────────────────── Profile picture ───────────────────────────── */
+
+  /** Uploads (or replaces) the signed-in staff member's avatar. */
+  async uploadMyPhoto(request: FastifyRequest, reply: FastifyReply) {
+    if (!request.isMultipart()) {
+      throw new ValidationError('Request must be multipart/form-data')
+    }
+
+    const part = await request.file()
+    if (!part) {
+      throw new ValidationError('No file uploaded')
+    }
+
+    try {
+      const buffer = await part.toBuffer()
+      const data = await this.userService.savePhoto(
+        request.user.id,
+        part.filename || 'avatar.jpg',
+        buffer,
+      )
+
+      return reply.status(200).send({
+        success: true,
+        message: 'Profile picture updated',
+        data,
+      })
+    } finally {
+      part.file.destroy()
+    }
+  }
+
+  async deleteMyPhoto(request: FastifyRequest, reply: FastifyReply) {
+    const data = await this.userService.removePhoto(request.user.id)
+    return reply.status(200).send({
+      success: true,
+      message: 'Profile picture removed',
+      data,
+    })
+  }
+
+  /**
+   * Streams a user's avatar. Authenticated: the client loads it with its bearer
+   * token and renders the bytes as an object URL.
+   *
+   * S3 objects are proxied through this endpoint instead of redirecting to a
+   * presigned URL. The bucket sends no CORS headers, so a browser `fetch` of a
+   * presigned URL is blocked — and an `<img>` cannot carry the bearer token.
+   * Streaming here keeps one authenticated, same-origin URL for both drivers.
+   */
+  async servePhoto(request: FastifyRequest<{ Params: { id: string } }>, reply: FastifyReply) {
+    const { id } = request.params
+    const user = await this.userService.getPhotoRecord(id)
+
+    if (!user.photoUrl) throw new NotFoundError('Photo')
+
+    const storageKey = photoStorageKey(user.photoUrl)
+    reply.header('Cache-Control', 'private, max-age=86400')
+
+    if (env.STORAGE_DRIVER === 's3') {
+      const file = await fileService.getFileStream(storageKey)
+      if (!file) throw new NotFoundError('Photo')
+
+      reply.header('Content-Type', file.contentType || photoContentType(storageKey))
+      if (file.size) reply.header('Content-Length', String(file.size))
+
+      return reply.send(file.stream as NodeJS.ReadableStream)
+    }
+
+    const absolutePath = fileService.getAbsolutePath(storageKey)
+
+    const { stat } = await import('node:fs/promises')
+    let size: number
+    try {
+      size = (await stat(absolutePath)).size
+    } catch {
+      throw new NotFoundError('Photo')
+    }
+
+    reply.header('Content-Type', photoContentType(storageKey))
+    reply.header('Content-Length', String(size))
+
+    const { createReadStream } = await import('node:fs')
+    return reply.send(createReadStream(absolutePath))
   }
 }

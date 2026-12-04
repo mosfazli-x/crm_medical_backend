@@ -117,6 +117,12 @@ export class VisitService {
         visitType: dto.visitType || '\u0648\u06CC\u0632\u06CC\u062A \u0627\u0648\u0644\u06CC\u0647',
         visitReason: dto.visitReason || null,
         notes: dto.notes || null,
+        chiefComplaint: dto.chiefComplaint || null,
+        historyOfPresentIllness: dto.historyOfPresentIllness || null,
+        examination: dto.examination || null,
+        symptoms: dto.symptoms || null,
+        findings: dto.findings || null,
+        assessment: dto.assessment || null,
         visitDate: new Date(dto.visitDate),
         durationMinutes: dto.durationMinutes,
         nextVisitDate: parseNextVisitDate(dto.nextVisitDate),
@@ -135,6 +141,14 @@ export class VisitService {
     if (dto.visitReason !== undefined) updates.visitReason = dto.visitReason
     if (dto.notes !== undefined) updates.notes = dto.notes
     if (dto.durationMinutes !== undefined) updates.durationMinutes = dto.durationMinutes
+    if (dto.chiefComplaint !== undefined) updates.chiefComplaint = dto.chiefComplaint
+    if (dto.historyOfPresentIllness !== undefined) {
+      updates.historyOfPresentIllness = dto.historyOfPresentIllness
+    }
+    if (dto.examination !== undefined) updates.examination = dto.examination
+    if (dto.symptoms !== undefined) updates.symptoms = dto.symptoms
+    if (dto.findings !== undefined) updates.findings = dto.findings
+    if (dto.assessment !== undefined) updates.assessment = dto.assessment
     if (dto.reminderDaysBefore !== undefined) updates.reminderDaysBefore = dto.reminderDaysBefore
     if (dto.nextVisitDate !== undefined) {
       updates.nextVisitDate = parseNextVisitDate(dto.nextVisitDate)
@@ -181,6 +195,12 @@ export class VisitService {
         visitType: visits.visitType,
         status: visits.status,
         notes: visits.notes,
+        chiefComplaint: visits.chiefComplaint,
+        historyOfPresentIllness: visits.historyOfPresentIllness,
+        examination: visits.examination,
+        symptoms: visits.symptoms,
+        findings: visits.findings,
+        assessment: visits.assessment,
         durationMinutes: visits.durationMinutes,
         nextVisitDate: visits.nextVisitDate,
         reminderDaysBefore: visits.reminderDaysBefore,
