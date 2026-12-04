@@ -15,6 +15,14 @@ export async function userRoutes(fastify: FastifyInstance) {
 
   fastify.get('/doctors', { preHandler: authenticate }, (req, rep) => controller.findDoctors(req, rep))
 
+  // Own profile picture — any signed-in staff account (patients are rejected by the service).
+  fastify.post('/me/photo', { preHandler: authenticate }, (req, rep) => controller.uploadMyPhoto(req, rep))
+
+  fastify.delete('/me/photo', { preHandler: authenticate }, (req, rep) => controller.deleteMyPhoto(req, rep))
+
+  // Avatars are authenticated: the client fetches them with its bearer token.
+  fastify.get<{ Params: { id: string } }>('/:id/photo', { preHandler: authenticate }, (req, rep) => controller.servePhoto(req, rep))
+
   fastify.get<{ Params: { id: string } }>('/:id', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.findById(req, rep))
 
   fastify.put<{ Params: { id: string } }>('/:id/permissions', { preHandler: requireRole('admin_doctor') }, (req, rep) => controller.updatePermissions(req, rep))

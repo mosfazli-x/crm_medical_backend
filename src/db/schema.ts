@@ -244,6 +244,12 @@ export const users = pgTable('users', {
     patientId: uuid('patient_id').references(() => patients.id, { onDelete: 'cascade' }),
     fullName: varchar('full_name', { length: 200 }),
     organizationName: varchar('organization_name', { length: 200 }),
+    /**
+     * Storage key of the staff avatar (`users/<id>/avatar/<file>`). Served
+     * through `GET /api/users/:id/photo`, never exposed as a raw path.
+     * Patient avatars are intentionally not supported.
+     */
+    photoUrl: text('photo_url'),
     phoneConfirmed: boolean('phone_confirmed').default(false),
     status: varchar('status', { length: 20 }).default('pending').notNull(),
     requiresPasswordChange: boolean('requires_password_change').default(true),

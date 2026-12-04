@@ -30,6 +30,7 @@ export class AuthService {
         requiresPasswordChange: users.requiresPasswordChange,
         status: users.status,
         phoneConfirmed: users.phoneConfirmed,
+        photoUrl: users.photoUrl,
         showActiveBookings: users.showActiveBookings,
         permissionOverrides: users.permissionOverrides,
       })
@@ -61,6 +62,7 @@ export class AuthService {
       patientId: user.patientId,
       requiresPasswordChange: user.requiresPasswordChange,
       showActiveBookings: user.showActiveBookings,
+      photoUrl: user.photoUrl,
       permissionOverrides: user.permissionOverrides,
     }
   }
@@ -140,6 +142,7 @@ export class AuthService {
         requiresPasswordChange: users.requiresPasswordChange,
         smsEnabled: users.smsEnabled,
         telegramEnabled: users.telegramEnabled,
+        photoUrl: users.photoUrl,
         showActiveBookings: users.showActiveBookings,
         permissionOverrides: users.permissionOverrides,
         createdAt: users.createdAt,
@@ -210,6 +213,7 @@ export class AuthService {
         requiresPasswordChange: users.requiresPasswordChange,
         smsEnabled: users.smsEnabled,
         telegramEnabled: users.telegramEnabled,
+        photoUrl: users.photoUrl,
         showActiveBookings: users.showActiveBookings,
         updatedAt: users.updatedAt,
       })
