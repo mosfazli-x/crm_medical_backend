@@ -40,12 +40,28 @@ export class LabResultsController {
     return reply.send({ success: true, data, message: 'نتیجه آزمایش به‌روزرسانی شد' })
   }
 
+  async reviewPatient(
+    request: FastifyRequest<{ Params: { patientId: string }; Body: { ids?: string[] } }>,
+    reply: FastifyReply
+  ) {
+    const { patientId } = request.params
+    const ids = Array.isArray(request.body?.ids)
+      ? request.body.ids.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : undefined
+    const reviewed = await this.service.reviewByPatient(patientId, ids, request.user.id)
+    return reply.send({
+      success: true,
+      data: { reviewed },
+      message: reviewed > 0 ? 'AI results marked as reviewed' : 'No AI results were pending review',
+    })
+  }
+
   async delete(
     request: FastifyRequest<{ Params: { id: string } }>,
     reply: FastifyReply
   ) {
     const { id } = request.params
-    await this.service.delete(id)
+    await this.service.delete(id, request.user.id)
     return reply.send({ success: true, message: 'نتیجه آزمایش حذف شد' })
   }
 

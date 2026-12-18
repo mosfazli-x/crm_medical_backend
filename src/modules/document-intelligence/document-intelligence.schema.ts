@@ -319,3 +319,94 @@ export function normalizeExtractedDocument(document: ExtractedDocument): Extract
     rawText: document.rawText ? normalizeDigits(document.rawText) : document.rawText,
   }
 }
+
+/**
+ * Column headings that vision models sometimes mistake for lab tests when a
+ * table is repeated across pages. Recording them as results pollutes the
+ * patient record, so they are filtered out before persistence.
+ */
+const HEADER_LABELS = new Set([
+  'test',
+  'tests',
+  'test name',
+  'name',
+  'result',
+  'results',
+  'value',
+  'unit',
+  'reference',
+  'reference range',
+  'normal range',
+  'range',
+  'flag',
+  'status',
+  'نام آزمایش',
+  'نام تست',
+  'آزمایش',
+  'تست',
+  'نتیجه',
+  'نتایج',
+  'مقدار',
+  'واحد',
+  'محدوده مرجع',
+  'بازه مرجع',
+  'محدوده نرمال',
+  'وضعیت',
+])
+
+function cleanCell(value: string | null | undefined, maxLength: number): string | null {
+  if (value === null || value === undefined) return null
+  const cleaned = normalizeDigits(String(value)).replace(/\s+/g, ' ').trim()
+  if (!cleaned) return null
+  return cleaned.slice(0, maxLength).trim()
+}
+
+function isHeaderLabel(name: string): boolean {
+  const normalized = name
+    .toLowerCase()
+    .replace(/[:：\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return HEADER_LABELS.has(normalized)
+}
+
+/**
+ * Turns the raw model output into rows that are safe to persist as lab
+ * results. Besides dropping empty/header rows and duplicates, this also
+ * repairs reversed reference ranges and enforces the database column limits.
+ */
+export function prepareTestsForLabResults(tests: ExtractedTest[]): ExtractedTest[] {
+  const seen = new Set<string>()
+  const prepared: ExtractedTest[] = []
+
+  for (const test of tests) {
+    const name = cleanCell(test.name, 200)?.replace(/[:：\s]+$/g, '').trim() ?? ''
+    const value = cleanCell(test.value, 4000)
+    if (!name || !value || isHeaderLabel(name)) continue
+    if (/^[\s\-–—_.·•]+$/.test(name)) continue
+
+    let referenceLow = cleanCell(test.referenceLow, 50)
+    let referenceHigh = cleanCell(test.referenceHigh, 50)
+    const lowNumber = parseNumeric(referenceLow)
+    const highNumber = parseNumeric(referenceHigh)
+    if (lowNumber !== null && highNumber !== null && lowNumber > highNumber) {
+      ;[referenceLow, referenceHigh] = [referenceHigh, referenceLow]
+    }
+
+    const unit = cleanCell(test.unit, 50)
+    const key = [name.toLowerCase(), value.toLowerCase(), (unit ?? '').toLowerCase()].join('|')
+    if (seen.has(key)) continue
+    seen.add(key)
+
+    prepared.push({
+      ...test,
+      name,
+      value,
+      unit,
+      referenceLow,
+      referenceHigh,
+    })
+  }
+
+  return prepared
+}

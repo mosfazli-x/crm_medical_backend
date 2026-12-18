@@ -1,10 +1,12 @@
 import type { DB } from '../../db/client'
-import { patients, labResults, labOrders, users, visits } from '../../db/schema'
-import { eq, and, desc, isNotNull, sql } from 'drizzle-orm'
+import { patients, labResults, labOrders, users, visits, documentExtractions } from '../../db/schema'
+import { eq, and, desc, inArray, isNotNull, sql } from 'drizzle-orm'
 import { NotFoundError, ValidationError } from '../../shared/errors'
 import { notificationService } from '../../shared/services'
 import { shouldEscalateCriticalResult } from './critical-results'
 import type { CreateLabResultDto, UpdateLabResultDto } from './lab-results.schema'
+
+type Transaction = Parameters<Parameters<DB['transaction']>[0]>[0]
 
 export class LabResultsService {
   constructor(private db: DB) {}
@@ -194,13 +196,141 @@ export class LabResultsService {
     return [...ids]
   }
 
-  async delete(id: string) {
-    const [deleted] = await this.db
-      .delete(labResults)
-      .where(eq(labResults.id, id))
-      .returning()
-    if (!deleted) throw new NotFoundError('Lab result')
-    return deleted
+  /**
+   * Marks AI-recorded results as reviewed after a clinician has checked them.
+   * Rows can be filtered by id so a partial review can be completed in steps.
+   */
+  async reviewByPatient(patientId: string, ids: string[] | undefined, userId: string) {
+    return this.db.transaction(async (tx) => {
+      const conditions = [
+        eq(labResults.patientId, patientId),
+        eq(labResults.reviewStatus, 'ai_pending'),
+      ]
+      if (ids && ids.length > 0) {
+        conditions.push(inArray(labResults.id, ids))
+      }
+
+      const reviewed = await tx
+        .update(labResults)
+        .set({
+          reviewStatus: 'ai_confirmed',
+          validatedById: userId,
+          validatedAt: new Date(),
+        })
+        .where(and(...conditions))
+        .returning({ id: labResults.id, extractionId: labResults.extractionId })
+
+      // Finishing the review also closes the source documents, otherwise they
+      // would keep showing up as "ready to approve" in the document workspace.
+      const extractionIds = [
+        ...new Set(
+          reviewed
+            .map((row) => row.extractionId)
+            .filter((id): id is string => Boolean(id)),
+        ),
+      ]
+      if (extractionIds.length > 0) {
+        await tx
+          .update(documentExtractions)
+          .set({
+            status: 'confirmed',
+            reviewedById: userId,
+            reviewedAt: new Date(),
+            updatedAt: new Date(),
+          })
+          .where(
+            and(
+              eq(documentExtractions.patientId, patientId),
+              inArray(documentExtractions.id, extractionIds),
+            ),
+          )
+      }
+
+      return reviewed.length
+    })
+  }
+
+  async delete(id: string, userId?: string) {
+    return this.db.transaction(async (tx) => {
+      const [deleted] = await tx
+        .delete(labResults)
+        .where(eq(labResults.id, id))
+        .returning()
+      if (!deleted) throw new NotFoundError('Lab result')
+
+      // Keep the source extraction in sync so approving the document later
+      // does not bring back a row the clinician removed from the record.
+      if (deleted.extractionId) {
+        await this.removeTestFromExtraction(tx, deleted, userId)
+      }
+
+      return deleted
+    })
+  }
+
+  private async removeTestFromExtraction(
+    tx: Transaction,
+    result: typeof labResults.$inferSelect,
+    userId?: string,
+  ) {
+    if (!result.extractionId) return
+
+    const [extraction] = await tx
+      .select()
+      .from(documentExtractions)
+      .where(eq(documentExtractions.id, result.extractionId))
+      .limit(1)
+    if (!extraction) return
+
+    const data = extraction.structuredData as {
+      tests?: Array<{ name?: string | null; value?: string | null; unit?: string | null }>
+    } | null
+
+    if (data && Array.isArray(data.tests)) {
+      const targetKey = this.resultKey(result.testName, result.value, result.unit)
+      const tests = data.tests.filter(
+        (test) => this.resultKey(test.name, test.value, test.unit) !== targetKey,
+      )
+      if (tests.length !== data.tests.length) {
+        await tx
+          .update(documentExtractions)
+          .set({
+            structuredData: { ...data, tests },
+            updatedAt: new Date(),
+          })
+          .where(eq(documentExtractions.id, extraction.id))
+      }
+    }
+
+    const [remaining] = await tx
+      .select({ id: labResults.id })
+      .from(labResults)
+      .where(eq(labResults.extractionId, extraction.id))
+      .limit(1)
+
+    if (!remaining) {
+      await tx
+        .update(documentExtractions)
+        .set({
+          status: 'confirmed',
+          reviewedById: userId ?? null,
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(documentExtractions.id, extraction.id))
+    }
+  }
+
+  private resultKey(
+    name: string | null | undefined,
+    value: string | null | undefined,
+    unit: string | null | undefined,
+  ): string {
+    return [
+      (name ?? '').trim().toLowerCase(),
+      (value ?? '').trim().toLowerCase(),
+      (unit ?? '').trim().toLowerCase(),
+    ].join('|')
   }
 
   async getTrend(patientId: string, testName: string) {

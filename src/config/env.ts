@@ -78,6 +78,15 @@ const envSchema = z.object({
     (val) => val === 'true' || val === '1' || val === true || val === 1,
     z.boolean()
   ).default(true),
+  /**
+   * When enabled, successfully extracted lab tests are written to the
+   * patient's lab results immediately. They are marked as AI-generated and
+   * pending review so a clinician can remove or correct any bad row.
+   */
+  DOCUMENT_AI_AUTO_RECORD: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean()
+  ).default(true),
   DOCUMENT_AI_PROVIDER: z.enum(['medical_document_ai', 'gemini']).default('medical_document_ai'),
   DOCUMENT_AI_MODEL: z.string().optional(),
   DOCUMENT_AI_PROMPT_VERSION: z.string().default('1.1.0'),

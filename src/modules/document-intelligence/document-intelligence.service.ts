@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises'
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import type { DB } from '../../db/client'
 import {
   attachments,
@@ -16,7 +16,9 @@ import {
   computeAbnormal,
   normalizeCategory,
   normalizeExtractedDocument,
+  prepareTestsForLabResults,
   type ExtractedDocument,
+  type ExtractedTest,
 } from './document-intelligence.schema'
 import { documentExtractionProvider } from './document-extraction.provider'
 import type { DocumentExtractionProvider } from './document-extraction.types'
@@ -45,6 +47,9 @@ const EXTENSION_TO_MIME: Record<string, string> = {
 
 type AttachmentRow = typeof attachments.$inferSelect
 type ExtractionRow = typeof documentExtractions.$inferSelect
+type Transaction = Parameters<Parameters<DB['transaction']>[0]>[0]
+type LabResultInsert = typeof labResults.$inferInsert
+type LabResultRow = typeof labResults.$inferSelect
 
 export interface ExtractionView {
   attachment: {
@@ -590,23 +595,45 @@ export class DocumentExtractionService {
 
     const parsed = ExtractedDocumentSchema.parse(structuredData)
     const normalized = normalizeExtractedDocument(parsed)
+    normalized.tests = prepareTestsForLabResults(normalized.tests)
+    const performedDate = this.resolvePerformedDate(normalized, extraction)
 
-    const [updated] = await this.db
-      .update(documentExtractions)
-      .set({
-        structuredData: normalized,
-        documentType: normalized.documentType ?? extraction.documentType,
-        confidence: normalized.confidence !== null && normalized.confidence !== undefined
-          ? String(normalized.confidence)
-          : extraction.confidence,
-        reviewedById: userId ?? null,
-        reviewedAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(eq(documentExtractions.id, extraction.id))
-      .returning()
+    return this.db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(documentExtractions)
+        .set({
+          structuredData: normalized,
+          documentType: normalized.documentType ?? extraction.documentType,
+          confidence: normalized.confidence !== null && normalized.confidence !== undefined
+            ? String(normalized.confidence)
+            : extraction.confidence,
+          reviewedById: userId ?? null,
+          reviewedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(documentExtractions.id, extraction.id))
+        .returning()
 
-    return updated
+      if (!updated) throw new NotFoundError('Document extraction')
+
+      // Auto-recorded results must follow the reviewed extraction. Saving an
+      // edit removes stale rows and writes the corrected set back, so the
+      // patient record never keeps a value the physician already fixed.
+      if (env.DOCUMENT_AI_AUTO_RECORD) {
+        await tx.delete(labResults).where(eq(labResults.extractionId, extraction.id))
+        await this.insertLabResults(tx, {
+          patientId,
+          attachmentId,
+          extractionId: extraction.id,
+          performedDate,
+          tests: normalized.tests,
+          reviewStatus: 'ai_pending',
+          performedBy: normalized.provider?.labName || normalized.provider?.doctorName || null,
+        })
+      }
+
+      return updated
+    })
   }
 
   async confirmExtraction(
@@ -631,20 +658,7 @@ export class DocumentExtractionService {
 
     const parsed = ExtractedDocumentSchema.parse(source)
     const normalized = normalizeExtractedDocument(parsed)
-
-    // The model analyzes pages independently, so the same row can be returned
-    // twice (e.g. a repeated header row). Never insert duplicates into lab results.
-    const seenTests = new Set<string>()
-    normalized.tests = normalized.tests.filter((test) => {
-      const key = [
-        test.name.trim().toLowerCase(),
-        (test.value ?? '').trim(),
-        (test.unit ?? '').trim().toLowerCase(),
-      ].join('|')
-      if (seenTests.has(key)) return false
-      seenTests.add(key)
-      return true
-    })
+    normalized.tests = prepareTestsForLabResults(normalized.tests)
 
     if (normalized.tests.length === 0) {
       throw new AppError('No lab tests were found in this document', 400)
@@ -653,6 +667,19 @@ export class DocumentExtractionService {
     const performedDate = this.resolvePerformedDate(normalized, extraction)
 
     return this.db.transaction(async (tx) => {
+      const existingRows = await tx
+        .select()
+        .from(labResults)
+        .where(eq(labResults.extractionId, extraction.id))
+
+      // When results were already auto-recorded, approving the extraction must
+      // not recreate rows the clinician removed from the patient's record. Only
+      // an explicit payload (an edit from the review dialog) rewrites them.
+      const preserveExisting =
+        env.DOCUMENT_AI_AUTO_RECORD &&
+        structuredData === undefined &&
+        existingRows.length > 0
+
       const [updated] = await tx
         .update(documentExtractions)
         .set({
@@ -678,41 +705,132 @@ export class DocumentExtractionService {
         throw new ConflictError('This extraction has already been confirmed')
       }
 
+      if (preserveExisting) {
+        const reviewed = await tx
+          .update(labResults)
+          .set({
+            reviewStatus: 'ai_confirmed',
+            validatedById: userId ?? null,
+            validatedAt: userId ? new Date() : null,
+          })
+          .where(eq(labResults.extractionId, extraction.id))
+          .returning()
+
+        return { extraction: updated, labResults: reviewed }
+      }
+
       // Defensive: remove any previous draft rows for this extraction.
       await tx.delete(labResults).where(eq(labResults.extractionId, extraction.id))
 
-      const rows = normalized.tests.map((test) => ({
+      const inserted = await this.insertLabResults(tx, {
         patientId,
-        category: normalizeCategory(test.category),
-        testName: test.name,
-        testCode: null,
-        value: test.value ?? null,
-        unit: test.unit ?? null,
-        referenceRangeLow: test.referenceLow ?? null,
-        referenceRangeHigh: test.referenceHigh ?? null,
-        isAbnormal: test.abnormalFlag ?? computeAbnormal(test.value, test.referenceLow, test.referenceHigh),
-        reportType: 'simple',
-        reportData: {
-          extractionId: extraction.id,
-          sourceAttachmentId: attachmentId,
-          confidence: test.confidence ?? null,
-          page: test.page ?? null,
-          nameEn: test.nameEn ?? null,
-        },
-        performedDate,
-        performedBy: normalized.provider?.labName || normalized.provider?.doctorName || null,
-        notes: test.notes ?? null,
-        sourceAttachmentId: attachmentId,
+        attachmentId,
         extractionId: extraction.id,
+        performedDate,
+        tests: normalized.tests,
         reviewStatus: 'ai_confirmed',
-        validatedById: userId ?? null,
-        validatedAt: userId ? new Date() : null,
-      }))
-
-      const inserted = await tx.insert(labResults).values(rows).returning()
+        userId,
+        performedBy: normalized.provider?.labName || normalized.provider?.doctorName || null,
+      })
 
       return { extraction: updated, labResults: inserted }
     })
+  }
+
+  /**
+   * Writes prepared tests into `lab_results`. Duplicate rows that already
+   * exist for the same patient and sampling date (from another document or a
+   * manual entry) are skipped so re-uploading a report does not double the
+   * patient's record.
+   */
+  private async insertLabResults(
+    tx: Transaction,
+    params: {
+      patientId: string
+      attachmentId: string
+      extractionId: string
+      performedDate: Date
+      tests: ExtractedTest[]
+      reviewStatus: 'ai_pending' | 'ai_confirmed'
+      userId?: string
+      performedBy?: string | null
+    },
+  ): Promise<LabResultRow[]> {
+    if (params.tests.length === 0) return []
+
+    const existing = await tx
+      .select({
+        testName: labResults.testName,
+        value: labResults.value,
+        unit: labResults.unit,
+      })
+      .from(labResults)
+      .where(
+        and(
+          eq(labResults.patientId, params.patientId),
+          eq(labResults.performedDate, params.performedDate),
+          or(
+            isNull(labResults.extractionId),
+            ne(labResults.extractionId, params.extractionId),
+          ),
+        ),
+      )
+
+    const existingKeys = new Set(
+      existing.map((row) => this.labResultKey(row.testName, row.value, row.unit)),
+    )
+    const tests = params.tests.filter(
+      (test) => !existingKeys.has(this.labResultKey(test.name, test.value, test.unit)),
+    )
+    if (tests.length === 0) return []
+
+    const autoRecorded = params.reviewStatus === 'ai_pending'
+    const performedBy = params.performedBy
+      ? params.performedBy.replace(/\s+/g, ' ').trim().slice(0, 200)
+      : null
+    const rows: LabResultInsert[] = tests.map((test) => ({
+      patientId: params.patientId,
+      category: normalizeCategory(test.category),
+      testName: test.name,
+      testCode: null,
+      value: test.value ?? null,
+      unit: test.unit ?? null,
+      referenceRangeLow: test.referenceLow ?? null,
+      referenceRangeHigh: test.referenceHigh ?? null,
+      isAbnormal:
+        test.abnormalFlag ?? computeAbnormal(test.value, test.referenceLow, test.referenceHigh),
+      reportType: 'simple',
+      reportData: {
+        extractionId: params.extractionId,
+        sourceAttachmentId: params.attachmentId,
+        confidence: test.confidence ?? null,
+        page: test.page ?? null,
+        nameEn: test.nameEn ?? null,
+        autoRecorded,
+      },
+      performedDate: params.performedDate,
+      performedBy,
+      notes: test.notes ?? null,
+      sourceAttachmentId: params.attachmentId,
+      extractionId: params.extractionId,
+      reviewStatus: params.reviewStatus,
+      validatedById: params.userId ?? null,
+      validatedAt: params.userId ? new Date() : null,
+    }))
+
+    return tx.insert(labResults).values(rows).returning()
+  }
+
+  private labResultKey(
+    name: string | null | undefined,
+    value: string | null | undefined,
+    unit: string | null | undefined,
+  ): string {
+    return [
+      (name ?? '').trim().toLowerCase(),
+      (value ?? '').trim().toLowerCase(),
+      (unit ?? '').trim().toLowerCase(),
+    ].join('|')
   }
 
   async reprocess(patientId: string, attachmentId: string): Promise<ExtractionRow> {
@@ -866,24 +984,53 @@ export class DocumentExtractionService {
         bypassCache: job.attempts > 1,
       })
 
-      await this.db
-        .update(documentExtractions)
-        .set({
-          status: 'completed',
-          documentType: result.data.documentType ?? null,
-          rawText: result.rawText,
-          structuredData: result.data,
-          confidence: result.data.confidence !== null && result.data.confidence !== undefined
-            ? String(result.data.confidence)
-            : null,
-          model: result.model,
-          promptVersion: result.promptVersion || env.DOCUMENT_AI_PROMPT_VERSION,
-          pageCount: result.pages ?? this.inferPageCount(result.data),
-          error: null,
-          processedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(documentExtractions.id, extraction.id))
+      const preparedTests = prepareTestsForLabResults(result.data.tests)
+      const preparedData: ExtractedDocument = { ...result.data, tests: preparedTests }
+      const processedAt = new Date()
+      const performedDate = this.resolvePerformedDate(preparedData, {
+        ...extraction,
+        processedAt,
+      })
+
+      await this.db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(documentExtractions)
+          .set({
+            status: 'completed',
+            documentType: result.data.documentType ?? null,
+            rawText: result.rawText,
+            structuredData: preparedData,
+            confidence: result.data.confidence !== null && result.data.confidence !== undefined
+              ? String(result.data.confidence)
+              : null,
+            model: result.model,
+            promptVersion: result.promptVersion || env.DOCUMENT_AI_PROMPT_VERSION,
+            pageCount: result.pages ?? this.inferPageCount(result.data),
+            error: null,
+            processedAt,
+            updatedAt: processedAt,
+          })
+          .where(eq(documentExtractions.id, extraction.id))
+          .returning({ id: documentExtractions.id })
+
+        if (!updated) throw new Error('Extraction record is missing')
+
+        // Record the extracted tests immediately. The rows are flagged as
+        // AI-generated and pending review; a clinician can remove any row
+        // that does not match the source document.
+        if (env.DOCUMENT_AI_AUTO_RECORD) {
+          await tx.delete(labResults).where(eq(labResults.extractionId, extraction.id))
+          await this.insertLabResults(tx, {
+            patientId: extraction.patientId,
+            attachmentId: extraction.attachmentId,
+            extractionId: extraction.id,
+            performedDate,
+            tests: preparedTests,
+            reviewStatus: 'ai_pending',
+            performedBy: preparedData.provider?.labName || preparedData.provider?.doctorName || null,
+          })
+        }
+      })
 
       await this.db
         .update(documentProcessingJobs)

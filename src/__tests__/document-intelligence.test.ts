@@ -7,6 +7,7 @@ import {
   normalizeDigits,
   normalizeExtractedDocument,
   parseJsonObject,
+  prepareTestsForLabResults,
 } from '../modules/document-intelligence/document-intelligence.schema'
 import {
   inferCategory,
@@ -92,6 +93,48 @@ describe('document intelligence schema', () => {
     const normalized = normalizeExtractedDocument(parsed)
     expect(normalized.tests).toHaveLength(1)
     expect(normalized.tests[0].name).toBe('Glucose')
+  })
+})
+
+describe('lab result preparation', () => {
+  const prepare = (tests: unknown[]) =>
+    prepareTestsForLabResults(
+      normalizeExtractedDocument(ExtractedDocumentSchema.parse({ tests })).tests,
+    )
+
+  it('drops empty values and repeated table headings', () => {
+    const prepared = prepare([
+      { name: 'Test Name', value: 'Unit' },
+      { name: 'TSH', value: '' },
+      { name: 'TSH', value: '2.4' },
+    ])
+
+    expect(prepared.map((test) => test.name)).toEqual(['TSH'])
+  })
+
+  it('deduplicates page rows and repairs reversed reference ranges', () => {
+    const prepared = prepare([
+      { name: 'TSH', value: '2.4', unit: 'mIU/L', referenceLow: '4.0', referenceHigh: '0.4' },
+      { name: 'TSH', value: '2.4', unit: 'mIU/L' },
+      { name: 'T4', value: '1.2', referenceLow: '0.8', referenceHigh: '1.8' },
+    ])
+
+    expect(prepared).toHaveLength(2)
+    expect(prepared[0]).toMatchObject({
+      name: 'TSH',
+      referenceLow: '0.4',
+      referenceHigh: '4.0',
+    })
+  })
+
+  it('keeps qualitative values and enforces database column limits', () => {
+    const prepared = prepare([
+      { name: 'A'.repeat(250), value: 'Positive', unit: 'u'.repeat(80) },
+    ])
+
+    expect(prepared[0].name).toHaveLength(200)
+    expect(prepared[0].unit).toHaveLength(50)
+    expect(prepared[0].value).toBe('Positive')
   })
 })
 

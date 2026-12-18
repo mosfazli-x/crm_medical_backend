@@ -145,8 +145,8 @@ export class DocumentIntelligenceController {
       data,
       message:
         data.confirmed > 0
-          ? `${data.confirmed} document(s) recorded into lab results`
-          : 'No completed extractions were available to record',
+          ? `${data.confirmed} document(s) reviewed and confirmed`
+          : 'No completed extractions were available to confirm',
     })
   }
 
@@ -218,7 +218,7 @@ export class DocumentIntelligenceController {
     return reply.status(200).send({
       success: true,
       data: result,
-      message: 'Extracted data confirmed and added to lab results',
+      message: 'Extracted data reviewed and confirmed',
     })
   }
 
