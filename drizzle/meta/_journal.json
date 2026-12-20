@@ -232,6 +232,13 @@
       "when": 1796402965720,
       "tag": "0032_workable_wind_dancer",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797693964272,
+      "tag": "0033_mighty_the_order",
+      "breakpoints": true
     }
   ]
 }

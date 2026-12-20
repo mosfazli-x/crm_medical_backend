@@ -6,6 +6,13 @@ import { PatientProfileService } from './patient-profile.service'
 import { PatientTimelineService } from './patient-timeline.service'
 import { buildFullRecordHtml } from './patient-record.template'
 import { authenticate, requirePermission, requireRole } from '../../shared/middleware'
+import {
+  ClinicalSummaryController,
+  ClinicalSummaryService,
+  DbClinicalSummaryStore,
+  PatientClinicalSummaryLoader,
+  clinicalSummaryAiService,
+} from '../clinical-summary'
 
 export async function patientRoutes(fastify: FastifyInstance) {
   const service = new PatientService(fastify.db)
@@ -13,6 +20,12 @@ export async function patientRoutes(fastify: FastifyInstance) {
   const profileService = new PatientProfileService(fastify.db)
   const profileController = new PatientProfileController(profileService)
   const timelineService = new PatientTimelineService(fastify.db)
+  const clinicalSummaryService = new ClinicalSummaryService(
+    new PatientClinicalSummaryLoader(fastify.db),
+    clinicalSummaryAiService,
+    new DbClinicalSummaryStore(fastify.db),
+  )
+  const clinicalSummaryController = new ClinicalSummaryController(clinicalSummaryService)
 
   fastify.post('/register', { preHandler: requirePermission('patients.create') }, (req, rep) => controller.create(req, rep))
 
@@ -70,6 +83,12 @@ export async function patientRoutes(fastify: FastifyInstance) {
     '/:id/profile',
     { preHandler: requirePermission('patients.clinical') },
     (req, rep) => profileController.getProfile(req, rep)
+  )
+
+  fastify.get<{ Params: { id: string }; Querystring: { refresh?: string } }>(
+    '/:id/clinical-summary',
+    { preHandler: requirePermission('patients.clinical') },
+    (req, rep) => clinicalSummaryController.get(req, rep)
   )
 
   fastify.get<{ Params: { id: string }; Querystring: { from?: string; to?: string; types?: string } }>(

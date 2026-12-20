@@ -2191,3 +2191,17 @@ export const refunds = pgTable('refunds', {
     amountCheck: check('chk_refunds_amount', sql`${table.amount} > 0`),
     methodCheck: check('chk_refunds_method', sql`${table.method} IN ('cash', 'card', 'bank_transfer', 'online', 'insurance', 'other')`),
 }));
+
+export const patientClinicalSummaries = pgTable('patient_clinical_summaries', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().unique().references(() => patients.id, { onDelete: 'cascade' }),
+    summary: text('summary').notNull(),
+    provider: varchar('provider', { length: 50 }).notNull().default('gemini'),
+    model: varchar('model', { length: 100 }).notNull(),
+    language: varchar('language', { length: 10 }).notNull().default('fa'),
+    promptVersion: varchar('prompt_version', { length: 20 }).notNull().default('1.0.0'),
+    inputHash: varchar('input_hash', { length: 64 }).notNull(),
+    generatedAt: timestamp('generated_at').notNull().defaultNow(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
