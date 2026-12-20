@@ -32,6 +32,7 @@ export const CreateVisitSchema = z.object({
   symptoms: z.string().max(4000).optional().nullable(),
   findings: z.string().max(8000).optional().nullable(),
   assessment: z.string().max(8000).optional().nullable(),
+  plan: z.string().max(8000).optional().nullable(),
   /** Scheduled return date. Null/absent means this visit has no follow-up. */
   nextVisitDate: NextVisitDateSchema.nullable().optional(),
   /** Lead-time override; null falls back to the clinic-wide setting. */
@@ -51,6 +52,7 @@ export const UpdateVisitSchema = z.object({
   symptoms: z.string().max(4000).optional().nullable(),
   findings: z.string().max(8000).optional().nullable(),
   assessment: z.string().max(8000).optional().nullable(),
+  plan: z.string().max(8000).optional().nullable(),
   nextVisitDate: NextVisitDateSchema.nullable().optional(),
   reminderDaysBefore: ReminderDaysSchema,
 }).refine((data) => Object.keys(data).length > 0, {

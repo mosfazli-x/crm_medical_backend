@@ -127,6 +127,8 @@ export const visits = pgTable('visits', {
     findings: text('findings'),
     /** Clinician's overall assessment narrative (diagnoses live in visit_diagnoses). */
     assessment: text('assessment'),
+    /** Plan / next steps narrative (SOAP "P"; kept separate from assessment). */
+    plan: text('plan'),
 
     visitDate: timestamp('visit_date').notNull(),
     durationMinutes: integer('duration_minutes').default(30),
@@ -146,6 +148,72 @@ export const visits = pgTable('visits', {
     visitDateIdx: sql`CREATE INDEX IF NOT EXISTS idx_visits_date ON visits(visit_date)`,
     // Drives the daily reminder sweep, which only looks at pending follow-ups.
     nextVisitDateIdx: sql`CREATE INDEX IF NOT EXISTS idx_visits_next_visit_date ON visits(next_visit_date) WHERE next_visit_date IS NOT NULL`,
+}));
+
+/**
+ * Ambient AI scribe sessions: one consultation recording per row, with its
+ * transcript, AI draft and explicit doctor approval. Approved sessions are
+ * written into the existing visit / vital_signs / visit_diagnoses tables.
+ */
+export const visitScribeSessions = pgTable('visit_scribe_sessions', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    visitId: uuid('visit_id').notNull().references(() => visits.id, { onDelete: 'cascade' }),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    createdById: uuid('created_by_id').references(() => users.id),
+
+    /** consented | transcribing | transcribed | extracting | extracted | approved | failed | discarded */
+    status: varchar('status', { length: 24 }).notNull().default('consented'),
+    language: varchar('language', { length: 10 }).notNull().default('fa'),
+
+    /** Explicit patient consent, captured before any audio is uploaded. */
+    consentConfirmed: boolean('consent_confirmed').notNull().default(false),
+    consentConfirmedAt: timestamp('consent_confirmed_at').notNull(),
+    consentConfirmedById: uuid('consent_confirmed_by_id').references(() => users.id),
+
+    /** Private temporary audio file (never under the public upload root). */
+    audioPath: varchar('audio_path', { length: 500 }),
+    audioMimeType: varchar('audio_mime_type', { length: 100 }),
+    audioSizeBytes: integer('audio_size_bytes'),
+    audioDurationMs: integer('audio_duration_ms'),
+    audioRetentionUntil: timestamp('audio_retention_until'),
+    audioDeletedAt: timestamp('audio_deleted_at'),
+
+    sttProvider: varchar('stt_provider', { length: 40 }),
+    sttModel: varchar('stt_model', { length: 120 }),
+    sttDurationMs: integer('stt_duration_ms'),
+    detectedLanguage: varchar('detected_language', { length: 40 }),
+    transcript: text('transcript'),
+    originalTranscript: text('original_transcript'),
+    transcriptSegments: jsonb('transcript_segments').$type<Array<{ startMs: number; endMs: number; text: string }>>().default([]),
+    transcribedAt: timestamp('transcribed_at'),
+
+    extractionProvider: varchar('extraction_provider', { length: 40 }),
+    extractionModel: varchar('extraction_model', { length: 120 }),
+    extractionPromptVersion: varchar('extraction_prompt_version', { length: 20 }),
+    /** Original structured AI output, kept immutable for auditability. */
+    aiExtraction: jsonb('ai_extraction').$type<Record<string, unknown> | null>(),
+    /** Doctor-editable draft; becomes the source of truth for approval. */
+    draft: jsonb('draft').$type<Record<string, unknown> | null>(),
+    extractedAt: timestamp('extracted_at'),
+
+    errorStage: varchar('error_stage', { length: 20 }),
+    errorCode: varchar('error_code', { length: 60 }),
+    errorMessage: text('error_message'),
+
+    approvedAt: timestamp('approved_at'),
+    approvedById: uuid('approved_by_id').references(() => users.id),
+    approvalResult: jsonb('approval_result').$type<Record<string, unknown> | null>(),
+    discardedAt: timestamp('discarded_at'),
+
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    visitIdx: index('idx_visit_scribe_sessions_visit').on(table.visitId, table.createdAt),
+    patientIdx: index('idx_visit_scribe_sessions_patient').on(table.patientId),
+    statusIdx: index('idx_visit_scribe_sessions_status').on(table.status),
+    // At most one approved session per visit, so approval can never create
+    // duplicate vitals / diagnoses rows even under concurrent requests.
+    approvedVisitUq: uniqueIndex('uq_visit_scribe_sessions_approved_visit').on(table.visitId).where(sql`${table.status} = 'approved'`),
 }));
 
 export const pregnancies = pgTable('pregnancies', {

@@ -123,6 +123,7 @@ export class VisitService {
         symptoms: dto.symptoms || null,
         findings: dto.findings || null,
         assessment: dto.assessment || null,
+        plan: dto.plan || null,
         visitDate: new Date(dto.visitDate),
         durationMinutes: dto.durationMinutes,
         nextVisitDate: parseNextVisitDate(dto.nextVisitDate),
@@ -149,6 +150,7 @@ export class VisitService {
     if (dto.symptoms !== undefined) updates.symptoms = dto.symptoms
     if (dto.findings !== undefined) updates.findings = dto.findings
     if (dto.assessment !== undefined) updates.assessment = dto.assessment
+    if (dto.plan !== undefined) updates.plan = dto.plan
     if (dto.reminderDaysBefore !== undefined) updates.reminderDaysBefore = dto.reminderDaysBefore
     if (dto.nextVisitDate !== undefined) {
       updates.nextVisitDate = parseNextVisitDate(dto.nextVisitDate)
@@ -201,6 +203,7 @@ export class VisitService {
         symptoms: visits.symptoms,
         findings: visits.findings,
         assessment: visits.assessment,
+        plan: visits.plan,
         durationMinutes: visits.durationMinutes,
         nextVisitDate: visits.nextVisitDate,
         reminderDaysBefore: visits.reminderDaysBefore,

@@ -213,6 +213,7 @@ function formatVisits(rows: any[]): string {
       field('معاینه', row.examination, 700),
       field('یافته‌ها', row.findings, 500),
       field('ارزیابی', row.assessment, 900),
+      field('برنامه درمان', row.plan, 900),
       field('یادداشت', row.notes, 900),
       field('ویزیت بعدی', dateOnly(row.nextVisitDate)),
     ])}`,

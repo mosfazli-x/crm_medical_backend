@@ -9,3 +9,4 @@ debug.log
 /src/generated/prisma
 dist
 private/cashbook-receipts/
+private/visit-scribe-audio/

@@ -239,6 +239,13 @@
       "when": 1797693964272,
       "tag": "0033_mighty_the_order",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797782086698,
+      "tag": "0034_serious_amazoness",
+      "breakpoints": true
     }
   ]
 }

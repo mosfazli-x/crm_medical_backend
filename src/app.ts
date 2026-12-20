@@ -85,6 +85,9 @@ export async function buildApp() {
   await app.register(documentIntelligenceRoutes, { prefix: '/api/patients' })
   await app.register(documentIntelligenceRoutes, { prefix: '/api/patient' })
   await app.register(documentIntelligenceWorkspaceRoutes, { prefix: '/api/document-intelligence' })
+  // Scribe routes live under /api/visits but are registered before the generic
+  // visit routes so the literal `scribe` segments always win.
+  await app.register(visitScribeRoutes, { prefix: '/api/visits' })
   await app.register(visitRoutes, { prefix: '/api/visits' })
   await app.register(userRoutes, { prefix: '/api/users' })
   await app.register(schedulingRoutes, { prefix: '/api/scheduling' })
@@ -170,6 +173,9 @@ export async function buildApp() {
   // Automated, selective SMS broadcasts to patients (hourly tick scheduler)
   startSmsBroadcastScheduler((app as any).db)
 
+  // Visit scribe maintenance: recover interrupted jobs + purge expired audio
+  startVisitScribeAudioCleanupScheduler((app as any).db)
+
   app.get('/health', async (_, reply) => {
     try {
       await (app as any).db.execute(sql`SELECT 1 as ok`)
@@ -190,6 +196,7 @@ export async function buildApp() {
 import { authRoutes } from './modules/auth'
 import { patientRoutes } from './modules/patients'
 import { visitRoutes } from './modules/visits'
+import { visitScribeRoutes, startVisitScribeAudioCleanupScheduler } from './modules/visit-scribe'
 import { userRoutes } from './modules/users'
 import { schedulingRoutes } from './modules/scheduling'
 import { reproductiveRoutes } from './modules/reproductive'

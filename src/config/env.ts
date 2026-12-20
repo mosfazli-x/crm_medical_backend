@@ -107,6 +107,33 @@ const envSchema = z.object({
     (val) => val === 'true' || val === '1' || val === true || val === 1,
     z.boolean()
   ).default(false),
+
+  // Ambient AI Scribe (voice-to-visit-note)
+  VISIT_SCRIBE_ENABLED: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean()
+  ).default(true),
+  VISIT_SCRIBE_STT_PROVIDER: z.enum(['groq', 'openai_compatible']).default('groq'),
+  VISIT_SCRIBE_STT_BASE_URL: z.string().url().optional(),
+  VISIT_SCRIBE_STT_API_KEY: z.string().optional(),
+  VISIT_SCRIBE_STT_MODEL: z.string().optional(),
+  /** BCP-47/ISO language passed to the STT provider; `auto` enables detection. */
+  VISIT_SCRIBE_STT_LANGUAGE: z.string().default('fa'),
+  VISIT_SCRIBE_STT_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
+  VISIT_SCRIBE_EXTRACTION_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
+  VISIT_SCRIBE_GEMINI_MODEL: z.string().optional(),
+  VISIT_SCRIBE_GROQ_MODEL: z.string().optional(),
+  VISIT_SCRIBE_EXTRACTION_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+  VISIT_SCRIBE_AI_PROXY: z.string().url().optional(),
+  VISIT_SCRIBE_MAX_AUDIO_MB: z.coerce.number().int().positive().default(25),
+  VISIT_SCRIBE_AUDIO_DIR: z.string().default('private/visit-scribe-audio'),
+  VISIT_SCRIBE_AUDIO_RETENTION_HOURS: z.coerce.number().int().positive().default(24),
+  /** Keep consultation audio after a successful transcription (default: delete). */
+  VISIT_SCRIBE_KEEP_AUDIO: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean()
+  ).default(false),
+  VISIT_SCRIBE_MAX_RECORDING_MINUTES: z.coerce.number().int().positive().default(60),
 })
 
 const parsed = envSchema.safeParse(process.env)
