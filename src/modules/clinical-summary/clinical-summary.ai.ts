@@ -1,12 +1,18 @@
 import { ProxyAgent } from 'undici'
 import { env } from '../../config/env'
 import { AppError } from '../../shared/errors'
+import {
+  medicalDocumentAiProvider,
+  type MedicalDocumentAiTextSummary,
+  type MedicalDocumentAiTextSummaryInput,
+} from '../document-intelligence/medical-document-ai.provider'
 
 const REQUEST_TIMEOUT_MS = 60_000
 const GEMINI_MAX_OUTPUT_TOKENS = 2048
 const GROQ_MAX_TOKENS = 2048
 const GROQ_MODEL = 'llama-3.3-70b-versatile'
 const MAX_SUMMARY_CHARS = 8000
+const DEFAULT_MEDICAL_DOCUMENT_AI_MODEL = 'medgemma-1.5-4b'
 
 interface GeminiCandidate {
   content?: {
@@ -29,9 +35,11 @@ interface GroqResponse {
   error?: { message?: string }
 }
 
+export type ClinicalSummaryProvider = 'medical_document_ai' | 'gemini' | 'groq'
+
 export interface ClinicalSummaryGeneration {
   summary: string
-  provider: 'gemini' | 'groq'
+  provider: ClinicalSummaryProvider
   model: string
 }
 
@@ -39,6 +47,33 @@ export interface ClinicalSummaryGenerator {
   isAvailable(): boolean
   readonly model: string
   generate(systemPrompt: string, userPrompt: string): Promise<ClinicalSummaryGeneration>
+}
+
+export interface MedicalDocumentAiSummaryClient {
+  isAvailable(): boolean
+  analyzeText(input: MedicalDocumentAiTextSummaryInput): Promise<MedicalDocumentAiTextSummary>
+}
+
+export interface ClinicalSummaryAiConfig {
+  documentAiProvider: 'medical_document_ai' | 'gemini'
+  documentAiModel?: string
+  medicalDocumentAiTimeoutMs: number
+  geminiApiKey?: string
+  geminiModel: string
+  geminiProxy?: string
+  groqApiKey?: string
+}
+
+function configFromEnv(): ClinicalSummaryAiConfig {
+  return {
+    documentAiProvider: env.DOCUMENT_AI_PROVIDER,
+    documentAiModel: env.DOCUMENT_AI_MODEL,
+    medicalDocumentAiTimeoutMs: env.CLINICAL_SUMMARY_AI_TIMEOUT_MS,
+    geminiApiKey: env.GEMINI_API_KEY,
+    geminiModel: env.GEMINI_MODEL,
+    geminiProxy: env.GEMINI_PROXY,
+    groqApiKey: env.GROQ_API_KEY,
+  }
 }
 
 export function normalizeClinicalSummaryText(raw: string): string {
@@ -55,49 +90,97 @@ export function normalizeClinicalSummaryText(raw: string): string {
 }
 
 export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
-  private static proxyAgent: ProxyAgent | undefined
+  private proxyAgent: ProxyAgent | undefined
+
+  constructor(
+    private medicalDocumentAi: MedicalDocumentAiSummaryClient = medicalDocumentAiProvider,
+    private config: ClinicalSummaryAiConfig = configFromEnv(),
+  ) {}
+
+  private get usesMedicalDocumentAi(): boolean {
+    return this.config.documentAiProvider === 'medical_document_ai' && this.medicalDocumentAi.isAvailable()
+  }
 
   isAvailable(): boolean {
-    return Boolean(env.GEMINI_API_KEY || env.GROQ_API_KEY)
+    return Boolean(
+      this.usesMedicalDocumentAi || this.config.geminiApiKey || this.config.groqApiKey,
+    )
   }
 
   get model(): string {
-    return env.DOCUMENT_AI_MODEL || env.GEMINI_MODEL
+    if (this.usesMedicalDocumentAi) {
+      return this.config.documentAiModel || DEFAULT_MEDICAL_DOCUMENT_AI_MODEL
+    }
+    return this.config.geminiModel
   }
 
   async generate(systemPrompt: string, userPrompt: string): Promise<ClinicalSummaryGeneration> {
-    let primaryError: unknown = null
+    const errors: unknown[] = []
 
-    if (env.GEMINI_API_KEY) {
+    if (this.config.documentAiProvider === 'medical_document_ai' && this.medicalDocumentAi.isAvailable()) {
+      try {
+        return await this.generateWithMedicalDocumentAi(systemPrompt, userPrompt)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+
+    if (this.config.geminiApiKey) {
       try {
         return await this.generateWithGemini(systemPrompt, userPrompt)
       } catch (error) {
-        primaryError = error
-        if (!env.GROQ_API_KEY) throw error
+        errors.push(error)
       }
     }
 
-    if (env.GROQ_API_KEY) {
+    if (this.config.groqApiKey) {
       try {
         return await this.generateWithGroq(systemPrompt, userPrompt)
       } catch (error) {
-        throw primaryError ?? error
+        errors.push(error)
       }
     }
 
-    if (primaryError) throw primaryError
+    if (errors.length > 0) throw errors[0]
     throw new AppError('Clinical summary AI service is not configured', 503)
+  }
+
+  private async generateWithMedicalDocumentAi(
+    systemPrompt: string,
+    userPrompt: string,
+  ): Promise<ClinicalSummaryGeneration> {
+    if (!this.medicalDocumentAi.isAvailable()) {
+      throw new AppError('Clinical summary AI service is not configured', 503)
+    }
+
+    const result = await this.medicalDocumentAi.analyzeText({
+      text: [systemPrompt, '', userPrompt].join('\n'),
+      fileName: 'patient-clinical-summary.txt',
+      mimeType: 'text/plain',
+      timeoutMs: this.config.medicalDocumentAiTimeoutMs,
+    })
+
+    const summary = result.summary.trim()
+    if (!summary) {
+      throw new AppError('Clinical summary AI service returned an empty result', 502)
+    }
+
+    return {
+      summary,
+      provider: 'medical_document_ai',
+      model: result.model || this.config.documentAiModel || DEFAULT_MEDICAL_DOCUMENT_AI_MODEL,
+    }
   }
 
   private async generateWithGemini(
     systemPrompt: string,
     userPrompt: string,
   ): Promise<ClinicalSummaryGeneration> {
-    if (!env.GEMINI_API_KEY) {
+    if (!this.config.geminiApiKey) {
       throw new AppError('Gemini API key is not configured', 503)
     }
 
-    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${this.config.geminiModel}:generateContent?key=${encodeURIComponent(this.config.geminiApiKey)}`
 
     let response: Response
     try {
@@ -113,7 +196,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
             maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
           },
         }),
-        ...(env.GEMINI_PROXY ? { dispatcher: ClinicalSummaryAiService.getProxyAgent() } : {}),
+        ...(this.config.geminiProxy ? { dispatcher: this.getProxyAgent() } : {}),
       })
     } catch (error) {
       if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
@@ -160,14 +243,14 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
       throw new AppError('Clinical summary AI service returned an empty result', 502)
     }
 
-    return { summary: text, provider: 'gemini', model: this.model }
+    return { summary: text, provider: 'gemini', model: this.config.geminiModel }
   }
 
   private async generateWithGroq(
     systemPrompt: string,
     userPrompt: string,
   ): Promise<ClinicalSummaryGeneration> {
-    if (!env.GROQ_API_KEY) {
+    if (!this.config.groqApiKey) {
       throw new AppError('Groq API key is not configured', 503)
     }
 
@@ -177,7 +260,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${env.GROQ_API_KEY}`,
+          Authorization: `Bearer ${this.config.groqApiKey}`,
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         body: JSON.stringify({
@@ -189,6 +272,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
           temperature: 0.2,
           max_tokens: GROQ_MAX_TOKENS,
         }),
+        ...(this.config.geminiProxy ? { dispatcher: this.getProxyAgent() } : {}),
       })
     } catch (error) {
       if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
@@ -234,11 +318,11 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
     return { summary: text, provider: 'groq', model: GROQ_MODEL }
   }
 
-  private static getProxyAgent(): ProxyAgent {
-    if (!ClinicalSummaryAiService.proxyAgent) {
-      ClinicalSummaryAiService.proxyAgent = new ProxyAgent(env.GEMINI_PROXY as string)
+  private getProxyAgent(): ProxyAgent {
+    if (!this.proxyAgent) {
+      this.proxyAgent = new ProxyAgent(this.config.geminiProxy as string)
     }
-    return ClinicalSummaryAiService.proxyAgent
+    return this.proxyAgent
   }
 }
 

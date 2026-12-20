@@ -72,6 +72,7 @@ const envSchema = z.object({
   GROQ_API_KEY: z.string().optional(),
   GEMINI_MODEL: z.string().default('gemini-3.5-flash'),
   GEMINI_EMBEDDING_MODEL: z.string().default('text-embedding-004'),
+  CLINICAL_SUMMARY_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
 
   // Document Intelligence (AI extraction of uploaded medical documents)
   DOCUMENT_AI_ENABLED: z.preprocess(

@@ -99,6 +99,21 @@ export interface MedicalDocumentAiResponse {
   limitations?: string[]
 }
 
+export interface MedicalDocumentAiTextSummaryInput {
+  text: string
+  fileName: string
+  mimeType?: string
+  requestId?: string
+  bypassCache?: boolean
+  timeoutMs?: number
+}
+
+export interface MedicalDocumentAiTextSummary {
+  summary: string
+  model: string
+  promptVersion?: string
+}
+
 const CATEGORY_KEYWORDS: Array<[RegExp, LabCategory]> = [
   [
     /\b(culture|gram stain|sensitivity|hiv|hbsag|hcv|hbv|hiv ab)\b|کشت|آنتی ?بیوگرام|هپاتیت|اچ آی وی/i,
@@ -379,7 +394,53 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
     return Boolean(env.MEDICAL_DOCUMENT_AI_URL && env.MEDICAL_DOCUMENT_AI_API_KEY)
   }
 
+  async analyzeText(input: MedicalDocumentAiTextSummaryInput): Promise<MedicalDocumentAiTextSummary> {
+    const payload = await this.requestAnalysis({
+      buffer: Buffer.from(input.text, 'utf8'),
+      mimeType: input.mimeType ?? 'text/plain',
+      fileName: input.fileName,
+      requestId: input.requestId,
+      bypassCache: input.bypassCache,
+      timeoutMs: input.timeoutMs,
+    })
+
+    const summary = typeof payload.summary === 'string' ? payload.summary.trim() : ''
+    if (!summary) {
+      throw new AppError('Document AI service returned an empty summary', 502)
+    }
+
+    return {
+      summary,
+      model: payload.processing?.model || env.DOCUMENT_AI_MODEL || 'medgemma-1.5-4b',
+      promptVersion: payload.processing?.prompt_version || env.DOCUMENT_AI_PROMPT_VERSION,
+    }
+  }
+
   async extract(input: DocumentExtractionInput): Promise<DocumentExtractionResult> {
+    const payload = await this.requestAnalysis(input)
+
+    let data: ExtractedDocument
+    try {
+      data = normalizeExtractedDocument(
+        ExtractedDocumentSchema.parse(mapMedicalDocumentAiResponse(payload)),
+      )
+    } catch {
+      throw new AppError('Document AI service returned an unexpected structure', 502)
+    }
+
+    return {
+      data,
+      rawText: payload.raw_text?.trim() || data.rawText || '',
+      model: payload.processing?.model || env.DOCUMENT_AI_MODEL || 'medgemma-1.5-4b',
+      pages: payload.processing?.pages_analyzed ?? null,
+      partial: payload.status === 'partial',
+      promptVersion: payload.processing?.prompt_version || env.DOCUMENT_AI_PROMPT_VERSION,
+    }
+  }
+
+  private async requestAnalysis(
+    input: DocumentExtractionInput & { timeoutMs?: number },
+  ): Promise<MedicalDocumentAiResponse> {
     if (!env.MEDICAL_DOCUMENT_AI_URL || !env.MEDICAL_DOCUMENT_AI_API_KEY) {
       throw new AppError('Medical Document AI service is not configured', 503)
     }
@@ -409,7 +470,7 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
         method: 'POST',
         headers,
         body: form,
-        signal: AbortSignal.timeout(env.DOCUMENT_AI_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(input.timeoutMs ?? env.DOCUMENT_AI_REQUEST_TIMEOUT_MS),
         dispatcher: getDocumentAiDispatcher(),
       })
     } catch (error) {
@@ -454,23 +515,7 @@ export class MedicalDocumentAiProvider implements DocumentExtractionProvider {
       throw new AppError('Document AI service did not complete the analysis', 502)
     }
 
-    let data: ExtractedDocument
-    try {
-      data = normalizeExtractedDocument(
-        ExtractedDocumentSchema.parse(mapMedicalDocumentAiResponse(payload)),
-      )
-    } catch {
-      throw new AppError('Document AI service returned an unexpected structure', 502)
-    }
-
-    return {
-      data,
-      rawText: payload.raw_text?.trim() || data.rawText || '',
-      model: payload.processing?.model || env.DOCUMENT_AI_MODEL || 'medgemma-1.5-4b',
-      pages: payload.processing?.pages_analyzed ?? null,
-      partial: payload.status === 'partial',
-      promptVersion: payload.processing?.prompt_version || env.DOCUMENT_AI_PROMPT_VERSION,
-    }
+    return payload
   }
 }
 

@@ -1,9 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import { AppError, NotFoundError } from '../shared/errors'
 import {
+  ClinicalSummaryAiService,
   normalizeClinicalSummaryText,
+  type ClinicalSummaryAiConfig,
   type ClinicalSummaryGeneration,
   type ClinicalSummaryGenerator,
+  type MedicalDocumentAiSummaryClient,
 } from '../modules/clinical-summary/clinical-summary.ai'
 import {
   CLINICAL_SUMMARY_LANGUAGE,
@@ -261,5 +264,78 @@ describe('ClinicalSummaryService', () => {
 
     expect(secondAi.generate).toHaveBeenCalledTimes(1)
     expect(store.upsertCalls[1]!.input.inputHash).not.toBe(store.upsertCalls[0]!.input.inputHash)
+  })
+})
+
+describe('ClinicalSummaryAiService with Medical Document AI', () => {
+  const baseConfig: ClinicalSummaryAiConfig = {
+    documentAiProvider: 'medical_document_ai',
+    documentAiModel: 'medgemma-test',
+    medicalDocumentAiTimeoutMs: 1234,
+    geminiModel: 'gemini-test',
+  }
+
+  function makeMedicalClient(options: {
+    available?: boolean
+    summary?: string
+    model?: string
+  } = {}) {
+    const analyzeText = vi.fn(async () => ({
+      summary: options.summary ?? 'Medical summary',
+      model: options.model ?? 'medgemma-test',
+    }))
+    const client: MedicalDocumentAiSummaryClient = {
+      isAvailable: () => options.available ?? true,
+      analyzeText,
+    }
+    return { client, analyzeText }
+  }
+
+  it('sends the clinical summary instructions and dossier to the configured text analysis endpoint', async () => {
+    const { client, analyzeText } = makeMedicalClient()
+    const service = new ClinicalSummaryAiService(client, baseConfig)
+
+    expect(service.isAvailable()).toBe(true)
+    expect(service.model).toBe('medgemma-test')
+
+    const result = await service.generate('System instructions', 'Patient dossier')
+
+    expect(analyzeText).toHaveBeenCalledTimes(1)
+    expect(analyzeText).toHaveBeenCalledWith({
+      text: 'System instructions\n\nPatient dossier',
+      fileName: 'patient-clinical-summary.txt',
+      mimeType: 'text/plain',
+      timeoutMs: 1234,
+    })
+    expect(result).toEqual({
+      summary: 'Medical summary',
+      provider: 'medical_document_ai',
+      model: 'medgemma-test',
+    })
+  })
+
+  it('uses the model reported by the service when available', async () => {
+    const { client } = makeMedicalClient({ model: 'medgemma-2-e4b' })
+    const service = new ClinicalSummaryAiService(client, baseConfig)
+
+    const result = await service.generate('System instructions', 'Patient dossier')
+
+    expect(result.provider).toBe('medical_document_ai')
+    expect(result.model).toBe('medgemma-2-e4b')
+  })
+
+  it('reports unavailable and throws 503 when the configured service is missing and no fallback keys exist', async () => {
+    const analyzeText = vi.fn()
+    const service = new ClinicalSummaryAiService(
+      { isAvailable: () => false, analyzeText },
+      baseConfig,
+    )
+
+    expect(service.isAvailable()).toBe(false)
+    expect(service.model).toBe('gemini-test')
+    await expect(service.generate('System instructions', 'Patient dossier')).rejects.toMatchObject({
+      statusCode: 503,
+    })
+    expect(analyzeText).not.toHaveBeenCalled()
   })
 })
