@@ -8,15 +8,18 @@ import {
 } from '../document-intelligence/medical-document-ai.provider'
 
 const REQUEST_TIMEOUT_MS = 60_000
-const GEMINI_MAX_OUTPUT_TOKENS = 2048
-const GROQ_MAX_TOKENS = 2048
-const GROQ_MODEL = 'llama-3.3-70b-versatile'
+const GEMINI_MAX_OUTPUT_TOKENS = 4096
+const GROQ_MAX_TOKENS = 4096
 const MAX_SUMMARY_CHARS = 8000
-const DEFAULT_MEDICAL_DOCUMENT_AI_MODEL = 'medgemma-1.5-4b'
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b'
+const DEFAULT_MEDICAL_DOCUMENT_AI_MODEL = 'medgemma-2-e4b'
+const RETRYABLE_ATTEMPTS = 3
+const RETRY_BASE_DELAY_MS = 600
 
 interface GeminiCandidate {
   content?: {
-    parts?: Array<{ text?: string }>
+    parts?: Array<{ text?: string; thought?: boolean }>
   }
   finishReason?: string
 }
@@ -55,24 +58,26 @@ export interface MedicalDocumentAiSummaryClient {
 }
 
 export interface ClinicalSummaryAiConfig {
-  documentAiProvider: 'medical_document_ai' | 'gemini'
+  provider: 'medical_document_ai' | 'gemini'
   documentAiModel?: string
   medicalDocumentAiTimeoutMs: number
   geminiApiKey?: string
   geminiModel: string
   geminiProxy?: string
   groqApiKey?: string
+  groqModel: string
 }
 
 function configFromEnv(): ClinicalSummaryAiConfig {
   return {
-    documentAiProvider: env.DOCUMENT_AI_PROVIDER,
+    provider: env.CLINICAL_SUMMARY_AI_PROVIDER,
     documentAiModel: env.DOCUMENT_AI_MODEL,
     medicalDocumentAiTimeoutMs: env.CLINICAL_SUMMARY_AI_TIMEOUT_MS,
     geminiApiKey: env.GEMINI_API_KEY,
-    geminiModel: env.GEMINI_MODEL,
+    geminiModel: env.CLINICAL_SUMMARY_GEMINI_MODEL || DEFAULT_GEMINI_MODEL,
     geminiProxy: env.GEMINI_PROXY,
     groqApiKey: env.GROQ_API_KEY,
+    groqModel: env.CLINICAL_SUMMARY_GROQ_MODEL || DEFAULT_GROQ_MODEL,
   }
 }
 
@@ -89,6 +94,14 @@ export function normalizeClinicalSummaryText(raw: string): string {
     .slice(0, MAX_SUMMARY_CHARS)
 }
 
+function isRetryableStatus(statusCode: number): boolean {
+  return statusCode === 429 || statusCode === 502 || statusCode === 503
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
   private proxyAgent: ProxyAgent | undefined
 
@@ -98,7 +111,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
   ) {}
 
   private get usesMedicalDocumentAi(): boolean {
-    return this.config.documentAiProvider === 'medical_document_ai' && this.medicalDocumentAi.isAvailable()
+    return this.config.provider === 'medical_document_ai' && this.medicalDocumentAi.isAvailable()
   }
 
   isAvailable(): boolean {
@@ -117,7 +130,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
   async generate(systemPrompt: string, userPrompt: string): Promise<ClinicalSummaryGeneration> {
     const errors: unknown[] = []
 
-    if (this.config.documentAiProvider === 'medical_document_ai' && this.medicalDocumentAi.isAvailable()) {
+    if (this.usesMedicalDocumentAi) {
       try {
         return await this.generateWithMedicalDocumentAi(systemPrompt, userPrompt)
       } catch (error) {
@@ -127,7 +140,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
 
     if (this.config.geminiApiKey) {
       try {
-        return await this.generateWithGemini(systemPrompt, userPrompt)
+        return await this.withRetries(() => this.generateWithGemini(systemPrompt, userPrompt))
       } catch (error) {
         errors.push(error)
       }
@@ -135,7 +148,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
 
     if (this.config.groqApiKey) {
       try {
-        return await this.generateWithGroq(systemPrompt, userPrompt)
+        return await this.withRetries(() => this.generateWithGroq(systemPrompt, userPrompt))
       } catch (error) {
         errors.push(error)
       }
@@ -143,6 +156,21 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
 
     if (errors.length > 0) throw errors[0]
     throw new AppError('Clinical summary AI service is not configured', 503)
+  }
+
+  private async withRetries<T>(operation: () => Promise<T>): Promise<T> {
+    let lastError: unknown
+    for (let attempt = 1; attempt <= RETRYABLE_ATTEMPTS; attempt += 1) {
+      try {
+        return await operation()
+      } catch (error) {
+        lastError = error
+        const retryable = error instanceof AppError && isRetryableStatus(error.statusCode)
+        if (!retryable || attempt === RETRYABLE_ATTEMPTS) throw error
+        await sleep(RETRY_BASE_DELAY_MS * attempt)
+      }
+    }
+    throw lastError
   }
 
   private async generateWithMedicalDocumentAi(
@@ -172,6 +200,21 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
     }
   }
 
+  private buildGeminiGenerationConfig(): Record<string, unknown> {
+    const config: Record<string, unknown> = {
+      temperature: 0.2,
+      maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
+    }
+    // Gemini "lite" models reject thinkingConfig with HTTP 400. For the full
+    // flash models, disable thinking so it cannot consume the output budget
+    // (the API counts thoughts toward maxOutputTokens, which truncated or
+    // emptied clinical summaries) or stall the request.
+    if (!/lite/i.test(this.config.geminiModel)) {
+      config.thinkingConfig = { thinkingBudget: 0 }
+    }
+    return config
+  }
+
   private async generateWithGemini(
     systemPrompt: string,
     userPrompt: string,
@@ -191,10 +234,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
         body: JSON.stringify({
           system_instruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: 0.2,
-            maxOutputTokens: GEMINI_MAX_OUTPUT_TOKENS,
-          },
+          generationConfig: this.buildGeminiGenerationConfig(),
         }),
         ...(this.config.geminiProxy ? { dispatcher: this.getProxyAgent() } : {}),
       })
@@ -220,6 +260,12 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
       if (response.status === 401 || response.status === 403) {
         throw new AppError('Clinical summary AI service authentication failed', 502)
       }
+      if (response.status === 503) {
+        throw new AppError('Clinical summary AI service is temporarily overloaded', 503)
+      }
+      if (response.status === 504) {
+        throw new AppError('Clinical summary AI service timed out', 504)
+      }
       throw new AppError(`Clinical summary AI service error (${response.status})`, 502)
     }
 
@@ -235,6 +281,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
 
     const text = (payload.candidates ?? [])
       .flatMap((candidate) => candidate.content?.parts ?? [])
+      .filter((part) => !part.thought)
       .map((part) => part.text ?? '')
       .join('')
       .trim()
@@ -264,7 +311,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
         },
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
         body: JSON.stringify({
-          model: GROQ_MODEL,
+          model: this.config.groqModel,
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },
@@ -296,6 +343,12 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
       if (response.status === 401 || response.status === 403) {
         throw new AppError('Clinical summary AI service authentication failed', 502)
       }
+      if (response.status === 503) {
+        throw new AppError('Clinical summary AI service is temporarily overloaded', 503)
+      }
+      if (response.status === 504) {
+        throw new AppError('Clinical summary AI service timed out', 504)
+      }
       throw new AppError(`Clinical summary AI service error (${response.status})`, 502)
     }
 
@@ -315,7 +368,7 @@ export class ClinicalSummaryAiService implements ClinicalSummaryGenerator {
       throw new AppError('Clinical summary AI service returned an empty result', 502)
     }
 
-    return { summary: text, provider: 'groq', model: GROQ_MODEL }
+    return { summary: text, provider: 'groq', model: this.config.groqModel }
   }
 
   private getProxyAgent(): ProxyAgent {

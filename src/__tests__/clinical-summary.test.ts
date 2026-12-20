@@ -269,10 +269,11 @@ describe('ClinicalSummaryService', () => {
 
 describe('ClinicalSummaryAiService with Medical Document AI', () => {
   const baseConfig: ClinicalSummaryAiConfig = {
-    documentAiProvider: 'medical_document_ai',
+    provider: 'medical_document_ai',
     documentAiModel: 'medgemma-test',
     medicalDocumentAiTimeoutMs: 1234,
     geminiModel: 'gemini-test',
+    groqModel: 'groq-test',
   }
 
   function makeMedicalClient(options: {
@@ -337,5 +338,116 @@ describe('ClinicalSummaryAiService with Medical Document AI', () => {
       statusCode: 503,
     })
     expect(analyzeText).not.toHaveBeenCalled()
+  })
+})
+
+describe('ClinicalSummaryAiService hosted providers', () => {
+  function jsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'Content-Type': 'application/json' },
+    })
+  }
+
+  const hostedConfig: ClinicalSummaryAiConfig = {
+    provider: 'gemini',
+    medicalDocumentAiTimeoutMs: 1234,
+    geminiModel: 'gemini-3.5-flash-lite',
+    groqModel: 'openai/gpt-oss-120b',
+  }
+
+  it('uses Gemini without thinkingConfig for lite models and ignores thought parts', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({
+        candidates: [
+          {
+            content: {
+              parts: [
+                { text: 'internal reasoning', thought: true },
+                { text: 'خلاصه بالینی' },
+              ],
+            },
+          },
+        ],
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const service = new ClinicalSummaryAiService(
+        { isAvailable: () => true, analyzeText: vi.fn() },
+        { ...hostedConfig, geminiApiKey: 'gemini-key' },
+      )
+
+      const result = await service.generate('sys', 'user')
+
+      expect(result).toEqual({
+        summary: 'خلاصه بالینی',
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+      })
+      const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
+      expect(body.generationConfig).toEqual({
+        temperature: 0.2,
+        maxOutputTokens: 4096,
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('disables thinking for full flash models and retries transient Gemini 503s', async () => {
+    const fetchMock = vi
+      .fn(async (_url: string, _init?: RequestInit) => new Response())
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { message: 'overloaded', status: 'UNAVAILABLE' } }, 503),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ candidates: [{ content: { parts: [{ text: 'خلاصه' }] } }] }),
+      )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const service = new ClinicalSummaryAiService(
+        { isAvailable: () => false, analyzeText: vi.fn() },
+        { ...hostedConfig, geminiModel: 'gemini-3.5-flash', geminiApiKey: 'gemini-key' },
+      )
+
+      const result = await service.generate('sys', 'user')
+
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(result.summary).toBe('خلاصه')
+      const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
+      expect(body.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('falls back to Groq with the configured model when Gemini has no key', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({ choices: [{ message: { content: 'خلاصه گروک' } }] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      const service = new ClinicalSummaryAiService(
+        { isAvailable: () => true, analyzeText: vi.fn() },
+        { ...hostedConfig, groqApiKey: 'groq-key' },
+      )
+
+      const result = await service.generate('sys', 'user')
+
+      expect(result).toEqual({
+        summary: 'خلاصه گروک',
+        provider: 'groq',
+        model: 'openai/gpt-oss-120b',
+      })
+      const body = JSON.parse(String((fetchMock.mock.calls[0]![1] as RequestInit).body))
+      expect(body.model).toBe('openai/gpt-oss-120b')
+      expect(body.max_tokens).toBe(4096)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
