@@ -246,6 +246,27 @@
       "when": 1797782086698,
       "tag": "0034_serious_amazoness",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797893903954,
+      "tag": "0035_reflective_dagger",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797896168544,
+      "tag": "0036_charming_mindworm",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797896312033,
+      "tag": "0037_overconfident_puck",
+      "breakpoints": true
     }
   ]
 }

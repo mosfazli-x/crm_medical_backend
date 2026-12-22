@@ -1,0 +1,1 @@
+ALTER TABLE "lab_intelligence_analyses" ADD COLUMN "ai_error" text;

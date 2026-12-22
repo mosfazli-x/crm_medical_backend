@@ -252,15 +252,34 @@ present. Authentication failures (401/403) and timeouts are not retried.
 
 ## Frontend
 
-`VisitScribeDialog.vue` is opened from the visit edit dialog in
-`pages/calendar.vue` (a `scribe-launcher` card appears once the visit is saved).
+`VisitScribeDialog.vue` is opened from three places:
+
+* the visit edit dialog in `pages/calendar.vue` (a `scribe-launcher` card
+  appears once the visit is saved) — the visit is fixed;
+* the web patient record overview (`pages/patients/[id].vue` +
+  `components/patient/record/RecordOverview.vue`, "خلاصه پرونده") — header
+  action and quick-action tile, visible to `doctor` / `admin_doctor`;
+* the patient-app record summary tab (`pages/app/patients/[id].vue`, "خلاصه")
+  — launcher card directly under the AI clinical summary.
+
+When opened from a patient record without a preselected visit, the dialog starts
+with a **visit picker** (`visit-picker` view): the patient's visits (latest
+first) are fetched from the profile already loaded by the page and passed as
+`visits: ScribeVisitOption[]`. The clinician confirms which visit the note
+belongs to, or creates a new visit for today (`POST /api/visits` with the
+patient id, the current timestamp and the default visit type) and continues
+straight into the recording flow. `visitCreated` is emitted so the page
+refreshes its visit list even if the recording is abandoned later.
+
 The dialog guides the clinician through:
 
+0. **Select visit** (patient-record mode only; skipped when `visitId` is fixed).
 1. **Consent** — explains what is recorded and requires a checkbox.
 2. **Record** — `MediaRecorder` with an automatic MIME preference list (WebM
    Opus → MP4 → Ogg), a live timer, 32 kbps audio, a size check against
    `SCRIBE_AUDIO_MAX_BYTES`, and automatic stop at `VISIT_SCRIBE_MAX_RECORDING_MINUTES`.
-3. **Upload / Processing** — progress states while polling the session.
+3. **Upload / Processing** — progress states while polling the session. Reopening
+   the dialog for a visit that is still processing resumes polling.
 4. **Transcript** — editable transcript, retry transcription (when the audio is
    still available) or re-record.
 5. **Draft review** — editable SOAP fields, vitals (Persian/Arabic digits
@@ -269,8 +288,36 @@ The dialog guides the clinician through:
    the clinic's Jalali `PersianDatetimePicker`, per-section toggles, an
    overwrite-conflicts checkbox, and a conflict summary fetched from
    `GET /api/visits/:id` showing which existing visit fields would be skipped.
-6. **Done** — approval summary; emits `approved` so the calendar dialog reloads
-   the visit and refreshes calendar events.
+   Every item also has a **confirmation checkbox** (see below).
+6. **Done** — approval summary; emits `approved` so the calendar dialog or
+   patient record page reloads the visit/profile. Approved `VisitScribeDialog`
+   in patient-record mode resets its visit choice on close so the picker is
+   shown next time.
+
+### Per-item confirmation checkboxes
+
+After processing, nothing is saved just because it appears in the draft. Each
+extracted item has its own checkbox:
+
+* the seven SOAP fields (checked when the field has text; disabled when empty);
+* each individual vital-sign measurement (checked when a value was extracted);
+  the vitals notes field is only sent when at least one measurement is checked;
+* each diagnosis row (checked by default; unchecking excludes it from both
+  validation and saving);
+* the follow-up section (checked when a next-visit date is present).
+
+Typing a value into an empty SOAP field or vital, picking a follow-up date, or
+adding a new diagnosis checks that item automatically; clearing/removing it
+unchecks it. The section checkboxes under "Apply to the visit record" act as
+select-all / clear-all toggles for their section, the panel shows
+"`{count}` items selected to save", and the approve button is disabled while
+nothing is selected. On approval the dialog builds an approval draft that keeps
+only the checked items (unchecked SOAP fields become `""`, unselected vitals
+become `null`, unchecked diagnoses/follow-up are dropped) and sends one flag
+per section reflecting whether any checked content remains. The backend still
+validates the filtered draft (Zod, ICD re-check, BP pairing) before writing, so
+unchecked content can never reach the medical record. `Save draft` continues to
+store the full draft as the clinician's working copy.
 
 On mobile the dialog becomes full-screen. When a session is reopened the latest
 draft is restored; completed (`approved` / `discarded`) sessions are shown as

@@ -18,9 +18,11 @@ const MAX_RETRIES = 3
  */
 export class EmbeddingService {
   private apiKey: string | null
+  private embeddingModel: string
 
-  constructor() {
+  constructor(model?: string) {
     this.apiKey = env.GEMINI_API_KEY || null
+    this.embeddingModel = model || env.GEMINI_EMBEDDING_MODEL
   }
 
   isAvailable(): boolean {
@@ -28,7 +30,7 @@ export class EmbeddingService {
   }
 
   get model(): string {
-    return env.GEMINI_EMBEDDING_MODEL
+    return this.embeddingModel
   }
 
   /**

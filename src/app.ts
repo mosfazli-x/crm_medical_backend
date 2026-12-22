@@ -96,6 +96,7 @@ export async function buildApp() {
   await app.register(reproductiveRoutes, { prefix: '/api/reproductive' })
   await app.register(screeningRoutes, { prefix: '/api/screening' })
   await app.register(labResultsRoutes, { prefix: '/api/lab-results' })
+  await app.register(labIntelligenceRoutes, { prefix: '/api/lab-intelligence' })
   await app.register(clinicalRoutes, { prefix: '/api/clinical' })
   await app.register(billingRoutes, { prefix: '/api/billing' })
   await app.register(pregnancyRoutes, { prefix: '/api/pregnancy' })
@@ -133,6 +134,7 @@ export async function buildApp() {
   await app.register(insuranceRoutes, { prefix: '/api/insurance' })
   await app.register(vitalsRoutes, { prefix: '/api/vitals' })
   await app.register(diagnosesRoutes, { prefix: '/api/diagnoses' })
+  await app.register(icdCodingRoutes, { prefix: '/api/diagnoses' })
   await app.register(procurementRoutes, { prefix: '/api/procurement' })
   await app.register(invoicingRoutes, { prefix: '/api/invoicing' })
 
@@ -202,6 +204,7 @@ import { schedulingRoutes } from './modules/scheduling'
 import { reproductiveRoutes } from './modules/reproductive'
 import { screeningRoutes } from './modules/screening'
 import { labResultsRoutes } from './modules/lab-results'
+import { labIntelligenceRoutes } from './modules/lab-intelligence'
 import { clinicalRoutes } from './modules/clinical'
 import { billingRoutes } from './modules/billing'
 import { pregnancyRoutes } from './modules/pregnancy'
@@ -245,6 +248,7 @@ import { receptionRoutes } from './modules/reception'
 import { insuranceRoutes } from './modules/insurance'
 import { vitalsRoutes } from './modules/vitals'
 import { diagnosesRoutes, DiagnosesService } from './modules/diagnoses'
+import { icdCodingRoutes } from './modules/icd-coding'
 import { procurementRoutes } from './modules/procurement'
 import { invoicingRoutes } from './modules/invoicing'
 import { PrescriptionSafetyService } from './modules/prescriptions'

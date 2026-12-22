@@ -1,0 +1,5 @@
+export { labIntelligenceRoutes } from './lab-intelligence.routes'
+export { LabIntelligenceService } from './lab-intelligence.service'
+export { LabIntelligenceController } from './lab-intelligence.controller'
+export * from './lab-intelligence.types'
+export * from './lab-intelligence.schema'

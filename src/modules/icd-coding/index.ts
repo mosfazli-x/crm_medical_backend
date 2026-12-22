@@ -1,0 +1,5 @@
+export { icdCodingRoutes } from './icd-coding.routes'
+export { IcdCodingService } from './icd-coding.service'
+export { IcdCodingController } from './icd-coding.controller'
+export { normalizeDiagnosisInput, normalizeIcdText } from './icd-coding.normalize'
+export { ICD10_SEED } from '../diagnoses/icd-seed'

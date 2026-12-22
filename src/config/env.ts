@@ -134,6 +134,37 @@ const envSchema = z.object({
     z.boolean()
   ).default(false),
   VISIT_SCRIBE_MAX_RECORDING_MINUTES: z.coerce.number().int().positive().default(60),
+
+  // AI-powered ICD-10 auto-coding (see ICD_AUTO_CODING.md)
+  ICD_CODING_AI_ENABLED: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean()
+  ).default(true),
+  ICD_CODING_AI_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
+  ICD_CODING_GEMINI_MODEL: z.string().optional(),
+  ICD_CODING_GROQ_MODEL: z.string().optional(),
+  ICD_CODING_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(20_000),
+  ICD_CODING_AI_PROXY: z.string().url().optional(),
+  /** Optional embedding-assisted retrieval over the local catalogue (off by default). */
+  ICD_CODING_SEMANTIC_ENABLED: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean()
+  ).default(false),
+  ICD_CODING_EMBEDDING_MODEL: z.string().optional(),
+  ICD_CODING_CACHE_TTL_MS: z.coerce.number().int().positive().default(60_000),
+  ICD_CODING_MAX_SUGGESTIONS: z.coerce.number().int().min(1).max(10).default(5),
+  ICD_CODING_CANDIDATE_LIMIT: z.coerce.number().int().min(5).max(30).default(15),
+
+  // AI-powered laboratory result intelligence (deterministic engine + AI interpretation)
+  LAB_INTELLIGENCE_AI_ENABLED: z.preprocess(
+    (val) => val === 'true' || val === '1' || val === true || val === 1,
+    z.boolean(),
+  ).default(true),
+  LAB_INTELLIGENCE_AI_PROVIDER: z.enum(['gemini', 'groq']).default('gemini'),
+  LAB_INTELLIGENCE_GEMINI_MODEL: z.string().optional(),
+  LAB_INTELLIGENCE_GROQ_MODEL: z.string().optional(),
+  LAB_INTELLIGENCE_AI_TIMEOUT_MS: z.coerce.number().int().positive().default(45_000),
+  LAB_INTELLIGENCE_AI_PROXY: z.string().url().optional(),
 })
 
 const parsed = envSchema.safeParse(process.env)

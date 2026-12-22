@@ -720,6 +720,37 @@ export const labResults = pgTable('lab_results', {
     extractionIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_results_extraction ON lab_results(extraction_id)`,
 }))
 
+export const labIntelligenceAnalyses = pgTable('lab_intelligence_analyses', {
+    id: uuid('id').primaryKey().defaultRandom(),
+    patientId: uuid('patient_id').notNull().references(() => patients.id, { onDelete: 'cascade' }),
+    resultIds: jsonb('result_ids').default([]).notNull(),
+    inputFingerprint: varchar('input_fingerprint', { length: 64 }).notNull(),
+    context: jsonb('context').notNull(),
+    deterministic: jsonb('deterministic').notNull(),
+    aiStatus: varchar('ai_status', { length: 20 }).default('not_needed').notNull(),
+    aiProvider: varchar('ai_provider', { length: 50 }),
+    aiModel: varchar('ai_model', { length: 120 }),
+    aiError: text('ai_error'),
+    promptVersion: varchar('prompt_version', { length: 40 }).notNull(),
+    aiInterpretation: jsonb('ai_interpretation'),
+    report: jsonb('report').notNull(),
+    doctorNote: text('doctor_note'),
+    status: varchar('status', { length: 30 }).default('pending_review').notNull(),
+    reviewedById: uuid('reviewed_by_id').references(() => users.id, { onDelete: 'set null' }),
+    reviewedAt: timestamp('reviewed_at'),
+    approvedById: uuid('approved_by_id').references(() => users.id, { onDelete: 'set null' }),
+    approvedAt: timestamp('approved_at'),
+    dismissalReason: text('dismissal_reason'),
+    generatedAt: timestamp('generated_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (table) => ({
+    patientIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_intelligence_analyses_patient ON lab_intelligence_analyses(patient_id)`,
+    statusIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_intelligence_analyses_status ON lab_intelligence_analyses(status)`,
+    fingerprintIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_intelligence_analyses_fingerprint ON lab_intelligence_analyses(patient_id, input_fingerprint)`,
+    createdIdx: sql`CREATE INDEX IF NOT EXISTS idx_lab_intelligence_analyses_created ON lab_intelligence_analyses(patient_id, created_at)`,
+}))
+
 export const procedureCodes = pgTable('procedure_codes', {
     id: uuid('id').primaryKey().defaultRandom(),
     code: varchar('code', { length: 20 }).notNull().unique(),
@@ -1922,6 +1953,12 @@ export const visitDiagnoses = pgTable('visit_diagnoses', {
     diagnosisType: varchar('diagnosis_type', { length: 20 }).default('preliminary').notNull(),
     /** provisional | confirmed | ruled_out */
     certainty: varchar('certainty', { length: 20 }).default('provisional').notNull(),
+    /** Physician's free text exactly as entered (before ICD suggestion/selection). */
+    originalText: text('original_text'),
+    /** manual | icd_search | ai_assisted */
+    codingSource: varchar('coding_source', { length: 20 }).default('manual').notNull(),
+    /** Auditable snapshot of the accepted coding suggestion (validated by API, bounded size). */
+    codingMeta: jsonb('coding_meta').$type<Record<string, unknown> | null>(),
     diagnosedAt: timestamp('diagnosed_at').defaultNow().notNull(),
     notes: text('notes'),
     createdById: uuid('created_by_id').references(() => users.id),
@@ -1933,6 +1970,7 @@ export const visitDiagnoses = pgTable('visit_diagnoses', {
     icdIdx: index('idx_visit_diagnoses_icd').on(table.icdCode),
     typeCheck: check('chk_visit_diagnoses_type', sql`${table.diagnosisType} IN ('preliminary', 'final', 'secondary')`),
     certaintyCheck: check('chk_visit_diagnoses_certainty', sql`${table.certainty} IN ('provisional', 'confirmed', 'ruled_out')`),
+    codingSourceCheck: check('chk_visit_diagnoses_coding_source', sql`${table.codingSource} IN ('manual', 'icd_search', 'ai_assisted')`),
 }));
 
 export const treatmentPlans = pgTable('treatment_plans', {
